@@ -1,6 +1,26 @@
-export type JobStatus = "Live" | "Draft";
+export type JobStatus = "Live" | "Draft" | "Archived";
 
 export type AIFocus = "Technical" | "Behavioral" | "Soft Skills";
+
+export type SeniorityFocus =
+  | "Foundational"
+  | "Professional"
+  | "Architectural"
+  | "Strategic";
+
+export type Persona = "Professional" | "Stress-Tester" | "Friendly";
+
+export type EmailTemplate = {
+  enabled: boolean;
+  subject: string;
+  body: string;
+};
+
+export type JobEmailTemplates = {
+  welcome: EmailTemplate;
+  completion: EmailTemplate;
+  statusUpdate: EmailTemplate;
+};
 
 export type Job = {
   id: string;
@@ -11,11 +31,29 @@ export type Job = {
   status: JobStatus;
   slug: string;
   aiFocus: AIFocus;
+  seniorityFocus: SeniorityFocus;
+  persona: Persona;
+  skills: string[];
+  mustAskQuestions: string[];
+  metrics: {
+    views: number;
+    started: number;
+    completed: number;
+  };
+  emailTemplates: JobEmailTemplates;
 };
 
 export type CandidateSentiment = "Confident" | "Hesitant" | "Highly Technical";
 
 export type CandidateSource = "Magic Link" | "Manual";
+
+export type CandidateVerdict =
+  | "Highly Recommended"
+  | "Recommended"
+  | "Maybe"
+  | "Not Recommended";
+
+export type CandidateStatus = "Screening" | "Shortlisted" | "Rejected" | "Hired";
 
 export type Candidate = {
   id: string;
@@ -27,4 +65,9 @@ export type Candidate = {
   sentiment: CandidateSentiment;
   completionRate: number;
   evaluatedAt: string;
+  score: number;
+  verdict: CandidateVerdict;
+  status: CandidateStatus;
+  skills: string[];
+  interviewDuration: string;
 };

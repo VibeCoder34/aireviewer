@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Info, Mic, Video } from "lucide-react";
+import { AlertCircle, FileText, Info, Loader2, Mic, Video } from "lucide-react";
 import * as React from "react";
 import { useParams, useRouter } from "next/navigation";
 
@@ -24,7 +24,16 @@ export default function PublicInterviewGatewayPage() {
   const [fullName, setFullName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [cvName, setCvName] = React.useState("");
+  const [cvFile, setCvFile] = React.useState<File | null>(null);
   const [allowVideoRecording, setAllowVideoRecording] = React.useState(false);
+
+  const [isTokenChecking, setIsTokenChecking] = React.useState(true);
+  const [tokenError, setTokenError] = React.useState<string | null>(null);
+  const [jobTitle, setJobTitle] = React.useState<string | null>(null);
+
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
+  const [interviewId, setInterviewId] = React.useState<string | null>(null);
 
   const [cameraReady, setCameraReady] = React.useState(false);
   const [microphoneReady, setMicrophoneReady] = React.useState(false);
@@ -36,7 +45,8 @@ export default function PublicInterviewGatewayPage() {
   const audioContextRef = React.useRef<AudioContext | null>(null);
   const animationFrameRef = React.useRef<number | null>(null);
 
-  const canContinue = Boolean(fullName.trim()) && Boolean(email.trim());
+  const canContinue =
+    Boolean(fullName.trim()) && Boolean(email.trim()) && Boolean(cvFile) && !isSubmitting && !isTokenChecking && !tokenError;
 
   const setupHardwarePreview = React.useCallback(async () => {
     setHardwareError(null);
@@ -101,6 +111,39 @@ export default function PublicInterviewGatewayPage() {
   }, []);
 
   React.useEffect(() => {
+    async function validateToken() {
+      setIsTokenChecking(true);
+      setTokenError(null);
+
+      try {
+        const response = await fetch("/api/interviews/gateway-init", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ magicToken: params.id }),
+        });
+
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => ({}))) as { error?: string };
+          setTokenError(payload.error ?? "This interview link is invalid or has expired.");
+          setJobTitle(null);
+          return;
+        }
+
+        const data = (await response.json()) as { jobTitle: string | null };
+        setJobTitle(data.jobTitle ?? null);
+      } catch {
+        setTokenError("We could not verify this interview link. Please try again in a moment.");
+      } finally {
+        setIsTokenChecking(false);
+      }
+    }
+
+    void validateToken();
+  }, [params.id]);
+
+  React.useEffect(() => {
     if (phase === "hardware") {
       void setupHardwarePreview();
     }
@@ -123,6 +166,28 @@ export default function PublicInterviewGatewayPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
+              {isTokenChecking ? (
+                <div className="flex items-center justify-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Verifying your interview link...
+                </div>
+              ) : null}
+
+              {tokenError ? (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4" />
+                  <div>
+                    <p className="font-medium">We could not start this interview.</p>
+                    <p className="text-xs opacity-90">{tokenError}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {jobTitle ? (
+                <p className="text-xs text-muted-foreground">
+                  You are interviewing for: <span className="font-medium text-foreground">{jobTitle}</span>
+                </p>
+              ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <label htmlFor="full-name" className="text-sm font-medium">
@@ -158,7 +223,11 @@ export default function PublicInterviewGatewayPage() {
                     id="cv-upload"
                     type="file"
                     accept="application/pdf"
-                    onChange={(event) => setCvName(event.target.files?.[0]?.name ?? "")}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0] ?? null;
+                      setCvFile(file);
+                      setCvName(file?.name ?? "");
+                    }}
                     className="cursor-pointer"
                   />
                   <p className="mt-2 text-xs text-muted-foreground">
@@ -166,6 +235,13 @@ export default function PublicInterviewGatewayPage() {
                   </p>
                 </div>
               </div>
+
+              {submitError ? (
+                <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  <AlertCircle className="mt-0.5 h-4 w-4" />
+                  <span>{submitError}</span>
+                </div>
+              ) : null}
 
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/30 p-4">
                 <div className="space-y-1">
@@ -199,8 +275,65 @@ export default function PublicInterviewGatewayPage() {
                 />
               </div>
 
-              <Button className="w-full" disabled={!canContinue} onClick={() => setPhase("hardware")}>
-                Continue
+              <Button
+                className="w-full"
+                disabled={!canContinue}
+                onClick={async () => {
+                  if (!cvFile) return;
+
+                  setSubmitError(null);
+                  setIsSubmitting(true);
+
+                  if (cvFile.type !== "application/pdf") {
+                    setSubmitError("Please upload a PDF file.");
+                    setIsSubmitting(false);
+                    return;
+                  }
+
+                  const maxBytes = 10 * 1024 * 1024;
+                  if (cvFile.size > maxBytes) {
+                    setSubmitError("Your CV is larger than 10MB. Please upload a smaller file.");
+                    setIsSubmitting(false);
+                    return;
+                  }
+
+                  try {
+                    const formData = new FormData();
+                    formData.append("magicToken", params.id);
+                    formData.append("fullName", fullName.trim());
+                    formData.append("email", email.trim());
+                    formData.append("allowVideoRecording", allowVideoRecording ? "1" : "0");
+                    formData.append("resume", cvFile);
+
+                    const response = await fetch("/api/interviews/onboard", {
+                      method: "POST",
+                      body: formData,
+                    });
+
+                    if (!response.ok) {
+                      const payload = (await response.json().catch(() => ({}))) as { error?: string };
+                      setSubmitError(payload.error ?? "We could not start your interview. Please try again.");
+                      return;
+                    }
+
+                    const payload = (await response.json()) as { interviewId: string; candidateId: string };
+                    setInterviewId(payload.interviewId);
+                    setPhase("hardware");
+                  } catch {
+                    setSubmitError("Something went wrong while starting your interview. Please try again.");
+                  } finally {
+                    setIsSubmitting(false);
+                  }
+                }}
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Preparing your interview...
+                  </>
+                ) : (
+                  "Continue"
+                )}
               </Button>
             </CardContent>
           </>
@@ -264,11 +397,11 @@ export default function PublicInterviewGatewayPage() {
                   Back
                 </Button>
                 <Button
-                  disabled={!cameraReady || !microphoneReady}
+                  disabled={!cameraReady || !microphoneReady || !interviewId}
                   onClick={() => {
-                    const interviewSessionId = crypto.randomUUID();
+                    if (!interviewId) return;
                     router.push(
-                      `/i/${params.id}/start?recording=${allowVideoRecording ? "1" : "0"}&session=${interviewSessionId}`,
+                      `/i/${params.id}/start?recording=${allowVideoRecording ? "1" : "0"}&session=${interviewId}`,
                     );
                   }}
                 >

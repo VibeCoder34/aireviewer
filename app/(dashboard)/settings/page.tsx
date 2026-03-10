@@ -3,6 +3,7 @@
 import { Building2, Mail, Mic, Palette, Settings, SlidersHorizontal, Zap } from "lucide-react";
 import * as React from "react";
 
+import { EmailSettings } from "@/components/EmailSettings";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -11,6 +12,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { buildJobEmailTemplates } from "@/lib/mock-data";
+import type { JobEmailTemplates } from "@/lib/types";
 
 export default function SettingsPage() {
   const [isLoading] = React.useState(false);
@@ -22,6 +25,10 @@ export default function SettingsPage() {
   const [companyName, setCompanyName] = React.useState("AIHR Recruiting Inc.");
   const [emailNotifications, setEmailNotifications] = React.useState(true);
   const [brandingColor, setBrandingColor] = React.useState("#5b72ff");
+  const [defaultJobTitle, setDefaultJobTitle] = React.useState("Senior Frontend Engineer");
+  const [emailTemplates, setEmailTemplates] = React.useState<JobEmailTemplates>(
+    buildJobEmailTemplates("Senior Frontend Engineer"),
+  );
 
   return (
     <main className="w-full bg-background px-4 py-6 md:px-8 lg:px-10">
@@ -159,6 +166,35 @@ export default function SettingsPage() {
                 <div className="flex justify-end">
                   <Button>Save Configuration</Button>
                 </div>
+              </CardContent>
+            </Card>
+
+            <Card className="transition-colors hover:border-primary/50">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Mail className="h-4 w-4 text-primary" />
+                  Email Automation Settings
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <label htmlFor="default-email-job-title" className="text-sm font-medium">
+                    Default Job Title for Preview
+                  </label>
+                  <Input
+                    id="default-email-job-title"
+                    value={defaultJobTitle}
+                    onChange={(event) => setDefaultJobTitle(event.target.value)}
+                    placeholder="Senior Frontend Engineer"
+                  />
+                </div>
+
+                <EmailSettings
+                  value={emailTemplates}
+                  onChange={setEmailTemplates}
+                  jobTitle={defaultJobTitle || "{{job_title}}"}
+                  companyName={companyName}
+                />
               </CardContent>
             </Card>
           </>
