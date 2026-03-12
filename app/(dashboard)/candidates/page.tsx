@@ -1,8 +1,21 @@
 "use client";
 
-import { ArrowUpDown, Briefcase, Check, Clock, Download, Filter, Search, Users, X, Zap } from "lucide-react";
+import {
+  ArrowUpDown,
+  Briefcase,
+  Check,
+  Clock,
+  Download,
+  Filter,
+  Loader2,
+  Search,
+  Users,
+  X,
+  Zap,
+} from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,19 +38,42 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { mockCandidates, mockJobs } from "@/lib/mock-data";
-import type { Candidate } from "@/lib/types";
 
-function sentimentVariant(sentiment: Candidate["sentiment"]): "default" | "secondary" | "outline" {
-  if (sentiment === "Confident") return "default";
-  if (sentiment === "Highly Technical") return "secondary";
-  return "outline";
-}
+type Candidate = {
+  id: string;
+  jobId: string;
+  name: string;
+  email: string;
+  role: string;
+  source: string;
+  sentiment: string;
+  completionRate: number;
+  evaluatedAt: string;
+  score: number;
+  verdict: string;
+  status: string;
+  skills: string[];
+  interviewDuration: string;
+  interviewId: string | null;
+};
+
+type Job = {
+  id: string;
+  title: string;
+  status: string;
+};
 
 type SortKey = "score" | "date";
 type SortDirection = "asc" | "desc";
 
-const candidateStatuses: Candidate["status"][] = ["Screening", "Shortlisted", "Rejected", "Hired"];
+const candidateStatuses = ["Screening", "Shortlisted", "Rejected", "Hired"];
+const verdictOptions = ["Highly Recommended", "Recommended", "Maybe", "Not Recommended", "Not Evaluated"];
+
+function sentimentVariant(sentiment: string): "default" | "secondary" | "outline" {
+  if (sentiment === "Confident") return "default";
+  if (sentiment === "Highly Technical") return "secondary";
+  return "outline";
+}
 
 function scoreBadgeClass(score: number) {
   if (score >= 85) return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700";
@@ -46,7 +82,7 @@ function scoreBadgeClass(score: number) {
   return "border-rose-500/40 bg-rose-500/10 text-rose-700";
 }
 
-function verdictClass(verdict: Candidate["verdict"]) {
+function verdictClass(verdict: string) {
   if (verdict === "Highly Recommended") {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700";
   }
@@ -59,19 +95,8 @@ function verdictClass(verdict: Candidate["verdict"]) {
   return "border-rose-500/40 bg-rose-500/10 text-rose-700";
 }
 
-function VerdictBadge({ verdict }: { verdict: Candidate["verdict"] }) {
+function VerdictBadge({ verdict }: { verdict: string }) {
   return <Badge className={verdictClass(verdict)}>{verdict}</Badge>;
-}
-
-function parseRelativeMinutes(label: string) {
-  const normalized = label.trim().toLowerCase();
-  const match = normalized.match(/(\d+)\s+(minute|minutes|hour|hours|day|days)/);
-  if (!match) return Number.POSITIVE_INFINITY;
-  const amount = Number(match[1]);
-  const unit = match[2];
-  if (unit.startsWith("minute")) return amount;
-  if (unit.startsWith("hour")) return amount * 60;
-  return amount * 60 * 24;
 }
 
 function csvCell(value: string | number) {
@@ -80,56 +105,81 @@ function csvCell(value: string | number) {
 }
 
 export default function CandidatesPage() {
-  const [isLoading] = React.useState(false);
-  const [candidates, setCandidates] = React.useState<Candidate[]>(mockCandidates);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [isUpdating, setIsUpdating] = React.useState(false);
+  const [candidates, setCandidates] = React.useState<Candidate[]>([]);
+  const [jobs, setJobs] = React.useState<Job[]>([]);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [jobIdFilter, setJobIdFilter] = React.useState("all");
-  const [statusFilter, setStatusFilter] = React.useState<Candidate["status"] | "all">("all");
-  const [verdictFilter, setVerdictFilter] = React.useState<Candidate["verdict"] | "all">("all");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const [verdictFilter, setVerdictFilter] = React.useState("all");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [sortConfig, setSortConfig] = React.useState<{ key: SortKey; direction: SortDirection }>({
     key: "date",
-    direction: "asc",
+    direction: "desc",
   });
 
-  const filteredCandidates = React.useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+  const fetchCandidates = React.useCallback(async () => {
+    setIsLoading(true);
 
-    const filtered = candidates.filter((candidate) => {
-      const inJob = jobIdFilter === "all" ? true : candidate.jobId === jobIdFilter;
-      const inStatus = statusFilter === "all" ? true : candidate.status === statusFilter;
-      const inVerdict = verdictFilter === "all" ? true : candidate.verdict === verdictFilter;
-      const inSearch =
-        query.length === 0
-          ? true
-          : candidate.name.toLowerCase().includes(query) ||
-            candidate.email.toLowerCase().includes(query) ||
-            candidate.role.toLowerCase().includes(query);
-      return inJob && inStatus && inVerdict && inSearch;
-    });
+    try {
+      const params = new URLSearchParams();
+      if (jobIdFilter !== "all") params.set("jobId", jobIdFilter);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (verdictFilter !== "all") params.set("verdict", verdictFilter);
+      if (searchQuery) params.set("search", searchQuery);
+      params.set("sortBy", sortConfig.key);
+      params.set("sortDir", sortConfig.direction);
 
-    return [...filtered].sort((a, b) => {
-      let result = 0;
-      if (sortConfig.key === "score") {
-        result = a.score - b.score;
-      } else {
-        result = parseRelativeMinutes(a.evaluatedAt) - parseRelativeMinutes(b.evaluatedAt);
+      const response = await fetch(`/api/candidates?${params.toString()}`);
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch candidates");
       }
-      return sortConfig.direction === "asc" ? result : -result;
-    });
-  }, [candidates, jobIdFilter, statusFilter, verdictFilter, searchQuery, sortConfig]);
+
+      const data = (await response.json()) as { candidates: Candidate[] };
+      setCandidates(data.candidates);
+    } catch (error) {
+      toast.error("Failed to load candidates");
+      console.error(error);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [jobIdFilter, statusFilter, verdictFilter, searchQuery, sortConfig]);
+
+  const fetchJobs = React.useCallback(async () => {
+    try {
+      const response = await fetch("/api/jobs/list");
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch jobs");
+      }
+
+      const data = (await response.json()) as { jobs: Job[] };
+      setJobs(data.jobs);
+    } catch (error) {
+      console.error("Failed to load jobs:", error);
+    }
+  }, []);
 
   React.useEffect(() => {
-    const allowedIds = new Set(filteredCandidates.map((candidate) => candidate.id));
-    setSelectedIds((prev) => prev.filter((id) => allowedIds.has(id)));
-  }, [filteredCandidates]);
+    void fetchJobs();
+  }, [fetchJobs]);
 
-  const allSelected =
-    filteredCandidates.length > 0 && selectedIds.length === filteredCandidates.length;
+  React.useEffect(() => {
+    void fetchCandidates();
+  }, [fetchCandidates]);
+
+  React.useEffect(() => {
+    const allowedIds = new Set(candidates.map((candidate) => candidate.id));
+    setSelectedIds((prev) => prev.filter((id) => allowedIds.has(id)));
+  }, [candidates]);
+
+  const allSelected = candidates.length > 0 && selectedIds.length === candidates.length;
 
   function toggleAll(checked: boolean) {
     if (checked) {
-      setSelectedIds(filteredCandidates.map((candidate) => candidate.id));
+      setSelectedIds(candidates.map((candidate) => candidate.id));
       return;
     }
     setSelectedIds([]);
@@ -152,21 +202,66 @@ export default function CandidatesPage() {
     });
   }
 
-  function updateStatus(candidateId: string, status: Candidate["status"]) {
-    setCandidates((prev) =>
-      prev.map((candidate) => (candidate.id === candidateId ? { ...candidate, status } : candidate)),
-    );
+  async function updateStatus(candidateId: string, status: string) {
+    setIsUpdating(true);
+
+    try {
+      const response = await fetch("/api/candidates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: [candidateId], status }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to update status");
+      }
+
+      setCandidates((prev) =>
+        prev.map((candidate) =>
+          candidate.id === candidateId ? { ...candidate, status } : candidate
+        )
+      );
+
+      toast.success("Status updated");
+    } catch (error) {
+      toast.error("Failed to update status");
+      console.error(error);
+    } finally {
+      setIsUpdating(false);
+    }
   }
 
-  function updateSelectedStatus(status: Candidate["status"]) {
+  async function updateSelectedStatus(status: string) {
     if (selectedIds.length === 0) return;
-    const selectedSet = new Set(selectedIds);
-    setCandidates((prev) =>
-      prev.map((candidate) =>
-        selectedSet.has(candidate.id) ? { ...candidate, status } : candidate,
-      ),
-    );
-    setSelectedIds([]);
+
+    setIsUpdating(true);
+
+    try {
+      const response = await fetch("/api/candidates", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: selectedIds, status }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to update status");
+      }
+
+      const selectedSet = new Set(selectedIds);
+      setCandidates((prev) =>
+        prev.map((candidate) =>
+          selectedSet.has(candidate.id) ? { ...candidate, status } : candidate
+        )
+      );
+
+      toast.success(`${selectedIds.length} candidates updated`);
+      setSelectedIds([]);
+    } catch (error) {
+      toast.error("Failed to update candidates");
+      console.error(error);
+    } finally {
+      setIsUpdating(false);
+    }
   }
 
   function exportSelectedToCsv() {
@@ -182,7 +277,6 @@ export default function CandidatesPage() {
       "Verdict",
       "Status",
       "Interview Duration",
-      "Skills",
       "Evaluated At",
     ];
 
@@ -197,9 +291,8 @@ export default function CandidatesPage() {
           csvCell(candidate.verdict),
           csvCell(candidate.status),
           csvCell(candidate.interviewDuration),
-          csvCell(candidate.skills.join(" | ")),
           csvCell(candidate.evaluatedAt),
-        ].join(","),
+        ].join(",")
       ),
     ].join("\n");
 
@@ -210,6 +303,8 @@ export default function CandidatesPage() {
     link.download = "selected-candidates.csv";
     link.click();
     URL.revokeObjectURL(url);
+
+    toast.success(`Exported ${exportRows.length} candidates`);
   }
 
   return (
@@ -226,21 +321,21 @@ export default function CandidatesPage() {
           <div className="rounded-lg border border-border/80 bg-muted/20 p-4">
             <p className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               <Filter className="h-3.5 w-3.5" />
-              Filtreleme
+              Filters
             </p>
             <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <Briefcase className="h-3.5 w-3.5" />
-                  İş ilanı / Role
+                  Job / Role
                 </label>
                 <Select value={jobIdFilter} onValueChange={setJobIdFilter}>
                   <SelectTrigger className="w-full sm:w-[240px]">
-                    <SelectValue placeholder="Tüm ilanlar" />
+                    <SelectValue placeholder="All Jobs" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">Tüm iş ilanları</SelectItem>
-                    {mockJobs.map((job) => (
+                    <SelectItem value="all">All Jobs</SelectItem>
+                    {jobs.map((job) => (
                       <SelectItem key={job.id} value={job.id}>
                         {job.title}
                       </SelectItem>
@@ -250,15 +345,12 @@ export default function CandidatesPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-muted-foreground">Status</label>
-                <Select
-                  value={statusFilter}
-                  onValueChange={(v) => setStatusFilter(v as Candidate["status"] | "all")}
-                >
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
                   <SelectTrigger className="w-full sm:w-[160px]">
-                    <SelectValue placeholder="Tümü" />
+                    <SelectValue placeholder="All" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">Tümü</SelectItem>
+                    <SelectItem value="all">All</SelectItem>
                     {candidateStatuses.map((s) => (
                       <SelectItem key={s} value={s}>
                         {s}
@@ -269,44 +361,42 @@ export default function CandidatesPage() {
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-medium text-muted-foreground">Verdict</label>
-                <Select
-                  value={verdictFilter}
-                  onValueChange={(v) => setVerdictFilter(v as Candidate["verdict"] | "all")}
-                >
+                <Select value={verdictFilter} onValueChange={setVerdictFilter}>
                   <SelectTrigger className="w-full sm:w-[180px]">
-                    <SelectValue placeholder="Tümü" />
+                    <SelectValue placeholder="All" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">Tümü</SelectItem>
-                    <SelectItem value="Highly Recommended">Highly Recommended</SelectItem>
-                    <SelectItem value="Recommended">Recommended</SelectItem>
-                    <SelectItem value="Maybe">Maybe</SelectItem>
-                    <SelectItem value="Not Recommended">Not Recommended</SelectItem>
+                    <SelectItem value="all">All</SelectItem>
+                    {verdictOptions.map((v) => (
+                      <SelectItem key={v} value={v}>
+                        {v}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="flex flex-1 flex-col gap-1.5 sm:min-w-[200px]">
-                <label className="text-xs font-medium text-muted-foreground">Ara (isim, email, role)</label>
+                <label className="text-xs font-medium text-muted-foreground">Search</label>
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="İsim, email veya role..."
+                    placeholder="Name or email..."
                     className="pl-8"
                   />
                 </div>
               </div>
             </div>
             <p className="mt-3 text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">{filteredCandidates.length}</span> aday listeleniyor
+              <span className="font-medium text-foreground">{candidates.length}</span> candidates
             </p>
           </div>
         </div>
 
         <Card className="transition-colors hover:border-primary/50">
           <CardHeader>
-            <CardTitle className="text-base">Deep-Dive Candidate Table</CardTitle>
+            <CardTitle className="text-base">Candidate Pipeline</CardTitle>
           </CardHeader>
           <CardContent>
             {selectedIds.length > 0 ? (
@@ -316,12 +406,18 @@ export default function CandidatesPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => updateSelectedStatus("Shortlisted")}
+                    onClick={() => void updateSelectedStatus("Shortlisted")}
+                    disabled={isUpdating}
                   >
-                    <Check className="h-4 w-4" />
+                    {isUpdating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                     Move to Shortlist
                   </Button>
-                  <Button variant="outline" size="sm" onClick={() => updateSelectedStatus("Rejected")}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void updateSelectedStatus("Rejected")}
+                    disabled={isUpdating}
+                  >
                     <X className="h-4 w-4" />
                     Reject Selected
                   </Button>
@@ -332,6 +428,7 @@ export default function CandidatesPage() {
                 </div>
               </div>
             ) : null}
+
             {isLoading ? (
               <div className="space-y-2">
                 {Array.from({ length: 6 }).map((_, idx) => (
@@ -382,14 +479,16 @@ export default function CandidatesPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredCandidates.length === 0 ? (
+                    {candidates.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
-                          No candidates match this filter and search.
+                          {searchQuery || jobIdFilter !== "all" || statusFilter !== "all" || verdictFilter !== "all"
+                            ? "No candidates match your filters."
+                            : "No candidates yet. Share your job links to start receiving applications."}
                         </TableCell>
                       </TableRow>
                     ) : (
-                      filteredCandidates.map((candidate) => (
+                      candidates.map((candidate) => (
                         <TableRow key={candidate.id}>
                           <TableCell className="w-10">
                             <Checkbox
@@ -420,24 +519,17 @@ export default function CandidatesPage() {
                           </TableCell>
                           <TableCell>
                             <p className="text-sm font-medium">{candidate.role}</p>
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {candidate.skills.map((skill) => (
-                                <Badge
-                                  key={`${candidate.id}-${skill}`}
-                                  variant="outline"
-                                  className="px-1.5 py-0 text-[10px] text-muted-foreground"
-                                >
-                                  {skill}
-                                </Badge>
-                              ))}
-                            </div>
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-1.5">
-                              <Badge className={scoreBadgeClass(candidate.score)}>
-                                <Zap className="h-3.5 w-3.5" />
-                                {candidate.score}
-                              </Badge>
+                              {candidate.score > 0 ? (
+                                <Badge className={scoreBadgeClass(candidate.score)}>
+                                  <Zap className="h-3.5 w-3.5" />
+                                  {candidate.score}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline">N/A</Badge>
+                              )}
                               <Badge variant={sentimentVariant(candidate.sentiment)}>
                                 {candidate.sentiment}
                               </Badge>
@@ -449,9 +541,8 @@ export default function CandidatesPage() {
                           <TableCell>
                             <Select
                               value={candidate.status}
-                              onValueChange={(value: Candidate["status"]) =>
-                                updateStatus(candidate.id, value)
-                              }
+                              onValueChange={(value) => void updateStatus(candidate.id, value)}
+                              disabled={isUpdating}
                             >
                               <SelectTrigger className="w-[150px]">
                                 <SelectValue placeholder="Set status" />
@@ -473,8 +564,15 @@ export default function CandidatesPage() {
                           </TableCell>
                           <TableCell className="text-muted-foreground">{candidate.evaluatedAt}</TableCell>
                           <TableCell className="text-right">
-                            <Button asChild variant="outline" size="sm">
-                              <Link href={`/review/${candidate.id}`}>Open Report</Link>
+                            <Button
+                              asChild
+                              variant="outline"
+                              size="sm"
+                              disabled={!candidate.interviewId}
+                            >
+                              <Link href={`/review/${candidate.interviewId ?? candidate.id}`}>
+                                Open Report
+                              </Link>
                             </Button>
                           </TableCell>
                         </TableRow>

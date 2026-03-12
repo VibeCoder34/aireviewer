@@ -5,37 +5,66 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Loader2,
   MessageSquare,
   Printer,
+  RefreshCw,
   Share2,
 } from "lucide-react";
 import * as React from "react";
 import { useParams } from "next/navigation";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { mockCandidates } from "@/lib/mock-data";
 
-type TranscriptLine = {
-  speaker: "AI Interviewer" | "Candidate";
-  text: string;
-  deepDive?: string;
+type SkillScore = {
+  skill: string;
+  score: number;
+  rationale: string;
 };
 
-type ReviewSnapshot = {
+type TranscriptAnalysisItem = {
+  questionIndex: number;
+  deepDive: string;
+};
+
+type TranscriptEntry = {
+  role: "assistant" | "candidate";
+  text: string;
+  timestamp: string;
+};
+
+type Analysis = {
+  overallScore: number;
+  verdict: "Highly Recommended" | "Recommended" | "Maybe" | "Not Recommended";
   summary: string;
-  interviewDate: string;
-  skillScores: Array<{ label: string; score: number }>;
-  strengths: string[];
-  improvements: string[];
+  skillScores: SkillScore[];
   sentimentMetrics: {
     confidence: number;
     engagement: number;
     clarity: number;
   };
-  transcript: TranscriptLine[];
+  strengths: string[];
+  improvements: string[];
+  transcriptAnalysis: TranscriptAnalysisItem[];
+};
+
+type InterviewData = {
+  analysis: Analysis | null;
+  transcript: TranscriptEntry[] | null;
+  candidate: {
+    name: string;
+    email: string;
+  };
+  job: {
+    title: string;
+  };
+  interviewDate: string;
+  duration: string;
+  recordingUrl: string | null;
 };
 
 function scoreRingColor(score: number) {
@@ -45,82 +74,17 @@ function scoreRingColor(score: number) {
   return "var(--color-rose-500)";
 }
 
-function buildSkillScores(skills: string[], overallScore: number) {
-  return skills.slice(0, 5).map((skill, idx) => {
-    const variation = ((idx % 2 === 0 ? 6 : -5) + idx * 2) % 9;
-    const bounded = Math.max(45, Math.min(99, overallScore + variation));
-    return { label: skill, score: bounded };
-  });
-}
-
-function buildReviewSnapshot(
-  candidateName: string,
-  overallScore: number,
-  skills: string[],
-): ReviewSnapshot {
-  const engagementBoost = Math.min(8, skills.length * 2);
-  const confidence = Math.max(40, Math.min(99, overallScore - 2));
-  const engagement = Math.max(45, Math.min(99, overallScore - 6 + engagementBoost));
-  const clarity = Math.max(42, Math.min(99, overallScore + 1));
-
-  return {
-    summary:
-      `${candidateName} communicates with a structured approach and demonstrates clear ownership in examples. ` +
-      `The interview reflects practical delivery experience, with room to deepen technical trade-off articulation in complex scenarios. ` +
-      `Overall trajectory suggests strong team fit if the next round validates depth in architecture and execution details.`,
-    interviewDate: "Mar 08, 2026",
-    skillScores: buildSkillScores(skills, overallScore),
-    strengths: [
-      "Clear and concise communication under follow-up pressure",
-      "Uses measurable outcomes when describing project impact",
-      "Shows ownership and accountability in cross-functional delivery",
-    ],
-    improvements: [
-      "Could go deeper on edge-case handling and resilience planning",
-      "Architecture trade-offs were mentioned but not fully quantified",
-      "Some answers were conceptually strong but lacked implementation-level detail",
-    ],
-    sentimentMetrics: {
-      confidence,
-      engagement,
-      clarity,
-    },
-    transcript: [
-      {
-        speaker: "AI Interviewer",
-        text: "Tell me about a recent project where you had to make a difficult technical decision.",
-      },
-      {
-        speaker: "Candidate",
-        text:
-          "I redesigned our frontend state model to reduce re-renders and improved page interaction time by around 30%. " +
-          "I prioritized maintainability over a short-term patch.",
-      },
-      {
-        speaker: "AI Interviewer",
-        text: "How did you validate this approach and align stakeholders?",
-      },
-      {
-        speaker: "Candidate",
-        text:
-          "I ran a side-by-side benchmark, shared performance traces with product and engineering, and documented migration risks " +
-          "before rollout. The team approved a phased release.",
-        deepDive:
-          "Aday performans etkisini sayisal verilerle destekliyor; ancak rollback stratejisini daha net anlatmasi teknik olgunlugu daha guclu gosterebilirdi.",
-      },
-      {
-        speaker: "AI Interviewer",
-        text: "Can you explain your approach to asynchronous workflows in this project?",
-      },
-      {
-        speaker: "Candidate",
-        text:
-          "We split data fetching and UI rendering concerns, used retry logic for transient failures, and queued low-priority updates to avoid blocking user interactions.",
-        deepDive:
-          "Aday burada asenkron programlama mantigini kismen dogru kuruyor; ancak hata siniflandirma ve timeout politikalari konusunda daha fazla detay beklenirdi.",
-      },
-    ],
-  };
+function verdictBadgeClass(verdict: string) {
+  switch (verdict) {
+    case "Highly Recommended":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700";
+    case "Recommended":
+      return "border-sky-500/30 bg-sky-500/10 text-sky-700";
+    case "Maybe":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-700";
+    default:
+      return "border-rose-500/30 bg-rose-500/10 text-rose-700";
+  }
 }
 
 function OverallScoreRing({ score }: { score: number }) {
@@ -153,44 +117,180 @@ function OverallScoreRing({ score }: { score: number }) {
   );
 }
 
+function LoadingState({ progress, message }: { progress: number; message: string }) {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-muted/20 px-4">
+      <Card className="w-full max-w-md border-border/80">
+        <CardContent className="flex flex-col items-center gap-6 pt-8 pb-8">
+          <div className="relative">
+            <Loader2 className="h-12 w-12 animate-spin text-primary" />
+          </div>
+          <div className="w-full space-y-3 text-center">
+            <p className="text-lg font-medium">{message}</p>
+            <Progress value={progress} className="h-2" />
+            <p className="text-sm text-muted-foreground">{progress}% complete</p>
+          </div>
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
+
+function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-muted/20 px-4">
+      <Card className="w-full max-w-md border-destructive/30 bg-destructive/5">
+        <CardContent className="flex flex-col items-center gap-4 pt-8 pb-8 text-center">
+          <AlertTriangle className="h-12 w-12 text-destructive" />
+          <div>
+            <p className="text-lg font-medium">Unable to load report</p>
+            <p className="mt-1 text-sm text-muted-foreground">{message}</p>
+          </div>
+          <Button onClick={onRetry} variant="outline">
+            <RefreshCw className="h-4 w-4" />
+            Try Again
+          </Button>
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
+
 export default function ReviewPage() {
   const { id } = useParams<{ id: string }>();
-  const [recordingUrl, setRecordingUrl] = React.useState<string | null>(null);
-  const candidate = React.useMemo(() => mockCandidates.find((item) => item.id === id), [id]);
+  const [interviewData, setInterviewData] = React.useState<InterviewData | null>(null);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [isAnalyzing, setIsAnalyzing] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [analysisProgress, setAnalysisProgress] = React.useState(0);
 
-  const snapshot = React.useMemo(() => {
-    if (!candidate) return null;
-    return buildReviewSnapshot(
-      candidate.name,
-      candidate.score,
-      candidate.skills,
-    );
-  }, [candidate]);
+  const fetchInterviewData = React.useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch("/api/interviews/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interviewId: id }),
+      });
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? "Failed to fetch interview data");
+      }
+
+      const data = (await response.json()) as InterviewData;
+      setInterviewData(data);
+
+      if (!data.analysis && data.transcript && data.transcript.length > 0) {
+        await triggerAnalysis();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "An unexpected error occurred");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [id]);
+
+  const triggerAnalysis = React.useCallback(async () => {
+    setIsAnalyzing(true);
+    setAnalysisProgress(10);
+
+    const progressInterval = setInterval(() => {
+      setAnalysisProgress((prev) => {
+        if (prev >= 90) return prev;
+        return prev + Math.random() * 15;
+      });
+    }, 500);
+
+    try {
+      const response = await fetch("/api/interviews/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interviewId: id }),
+      });
+
+      clearInterval(progressInterval);
+      setAnalysisProgress(100);
+
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(payload.error ?? "Failed to analyze interview");
+      }
+
+      const result = (await response.json()) as { analysis: Analysis };
+      
+      setInterviewData((prev) => {
+        if (!prev) return prev;
+        return { ...prev, analysis: result.analysis };
+      });
+
+      toast.success("Analysis complete!");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Analysis failed");
+    } finally {
+      setIsAnalyzing(false);
+      setAnalysisProgress(0);
+    }
+  }, [id]);
 
   React.useEffect(() => {
-    async function fetchRecording() {
-      try {
-        const response = await fetch("/api/interviews/media", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ interviewId: id }),
-        });
+    void fetchInterviewData();
+  }, [fetchInterviewData]);
 
-        if (!response.ok) {
-          return;
-        }
+  if (isLoading) {
+    return <LoadingState progress={50} message="Loading interview data..." />;
+  }
 
-        const payload = (await response.json()) as { recordingUrl?: string | null };
-        setRecordingUrl(payload.recordingUrl ?? null);
-      } catch {
-        // If media lookup fails, continue rendering the textual report.
-      }
-    }
+  if (isAnalyzing) {
+    return <LoadingState progress={analysisProgress} message="AI is analyzing the interview..." />;
+  }
 
-    void fetchRecording();
-  }, [id]);
+  if (error) {
+    return <ErrorState message={error} onRetry={fetchInterviewData} />;
+  }
+
+  if (!interviewData) {
+    return <ErrorState message="Interview not found" onRetry={fetchInterviewData} />;
+  }
+
+  const { analysis, transcript, candidate, job, interviewDate, duration, recordingUrl } = interviewData;
+
+  if (!analysis) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-muted/20 px-4">
+        <Card className="w-full max-w-md border-border/80">
+          <CardContent className="flex flex-col items-center gap-4 pt-8 pb-8 text-center">
+            <MessageSquare className="h-12 w-12 text-muted-foreground" />
+            <div>
+              <p className="text-lg font-medium">No analysis available</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {transcript && transcript.length > 0
+                  ? "Click below to generate the AI analysis report."
+                  : "This interview has no transcript to analyze."}
+              </p>
+            </div>
+            {transcript && transcript.length > 0 && (
+              <Button onClick={triggerAnalysis}>
+                <RefreshCw className="h-4 w-4" />
+                Generate Analysis
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      </main>
+    );
+  }
+
+  const transcriptWithAnalysis = transcript?.map((entry, idx) => {
+    const analysisItem = analysis.transcriptAnalysis.find((a) => a.questionIndex === idx);
+    return {
+      speaker: entry.role === "assistant" ? "AI Interviewer" : "Candidate",
+      text: entry.text,
+      deepDive: analysisItem?.deepDive,
+    };
+  });
 
   function handlePrint() {
     window.print();
@@ -198,7 +298,7 @@ export default function ReviewPage() {
 
   async function handleShare() {
     const shareData = {
-      title: `Interview Report - ${candidate?.name ?? "Candidate"}`,
+      title: `Interview Report - ${candidate.name}`,
       text: "AI Interview Scorecard",
       url: window.location.href,
     };
@@ -209,23 +309,7 @@ export default function ReviewPage() {
     }
 
     await navigator.clipboard.writeText(window.location.href);
-  }
-
-  if (!candidate || !snapshot) {
-    return (
-      <main className="min-h-screen w-full bg-background px-4 py-8 md:px-8">
-        <Card className="mx-auto w-full max-w-4xl border-border/80 bg-card">
-          <CardHeader>
-            <CardTitle>Candidate report not found</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              We could not locate this interview report in mock data.
-            </p>
-          </CardContent>
-        </Card>
-      </main>
-    );
+    toast.success("Link copied to clipboard");
   }
 
   return (
@@ -253,10 +337,10 @@ export default function ReviewPage() {
         <section className="grid gap-4 lg:grid-cols-[280px_1fr]">
           <Card className="border-border/80">
             <CardContent className="flex flex-col items-center justify-center gap-2 pt-6">
-              <OverallScoreRing score={candidate.score} />
-              <Badge className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700">
+              <OverallScoreRing score={analysis.overallScore} />
+              <Badge className={verdictBadgeClass(analysis.verdict)}>
                 <Award className="h-3.5 w-3.5" />
-                {candidate.verdict}
+                {analysis.verdict}
               </Badge>
             </CardContent>
           </Card>
@@ -267,8 +351,8 @@ export default function ReviewPage() {
                 <CardTitle className="text-lg">AI Verdict</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-xl font-semibold tracking-tight">{candidate.verdict}</p>
-                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{snapshot.summary}</p>
+                <p className="text-xl font-semibold tracking-tight">{analysis.verdict}</p>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{analysis.summary}</p>
               </CardContent>
             </Card>
 
@@ -287,18 +371,18 @@ export default function ReviewPage() {
                 </div>
                 <div>
                   <p className="text-muted-foreground">Role</p>
-                  <p className="font-medium">{candidate.role}</p>
+                  <p className="font-medium">{job.title}</p>
                 </div>
                 <div>
                   <p className="text-muted-foreground">Interview Date</p>
-                  <p className="font-medium">{snapshot.interviewDate}</p>
+                  <p className="font-medium">{interviewDate}</p>
                 </div>
                 <div className="md:col-span-2">
                   <p className="inline-flex items-center gap-1.5 text-muted-foreground">
                     <Clock className="h-3.5 w-3.5" />
                     Duration
                   </p>
-                  <p className="font-medium">{candidate.interviewDuration}</p>
+                  <p className="font-medium">{duration}</p>
                 </div>
               </CardContent>
             </Card>
@@ -311,13 +395,16 @@ export default function ReviewPage() {
               <CardTitle className="text-lg">Skills Analysis</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              {snapshot.skillScores.map((skill) => (
-                <div key={skill.label} className="space-y-1.5">
+              {analysis.skillScores.map((skill) => (
+                <div key={skill.skill} className="space-y-1.5">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium">{skill.label}</span>
+                    <span className="font-medium">{skill.skill}</span>
                     <span className="text-muted-foreground">{skill.score}%</span>
                   </div>
                   <Progress value={skill.score} />
+                  {skill.rationale && (
+                    <p className="text-xs text-muted-foreground">{skill.rationale}</p>
+                  )}
                 </div>
               ))}
             </CardContent>
@@ -330,15 +417,15 @@ export default function ReviewPage() {
             <CardContent className="space-y-3">
               <div className="rounded-md border border-border/80 p-3">
                 <p className="text-xs text-muted-foreground">Confidence Score</p>
-                <p className="text-2xl font-semibold">{snapshot.sentimentMetrics.confidence}%</p>
+                <p className="text-2xl font-semibold">{analysis.sentimentMetrics.confidence}%</p>
               </div>
               <div className="rounded-md border border-border/80 p-3">
                 <p className="text-xs text-muted-foreground">Engagement</p>
-                <p className="text-2xl font-semibold">{snapshot.sentimentMetrics.engagement}%</p>
+                <p className="text-2xl font-semibold">{analysis.sentimentMetrics.engagement}%</p>
               </div>
               <div className="rounded-md border border-border/80 p-3">
                 <p className="text-xs text-muted-foreground">Speech Clarity</p>
-                <p className="text-2xl font-semibold">{snapshot.sentimentMetrics.clarity}%</p>
+                <p className="text-2xl font-semibold">{analysis.sentimentMetrics.clarity}%</p>
               </div>
             </CardContent>
           </Card>
@@ -351,9 +438,9 @@ export default function ReviewPage() {
             </CardHeader>
             <CardContent>
               <ul className="space-y-2">
-                {snapshot.strengths.map((strength) => (
-                  <li key={strength} className="flex items-start gap-2 text-sm">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 text-emerald-600" />
+                {analysis.strengths.map((strength, idx) => (
+                  <li key={idx} className="flex items-start gap-2 text-sm">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                     <span>{strength}</span>
                   </li>
                 ))}
@@ -367,9 +454,9 @@ export default function ReviewPage() {
             </CardHeader>
             <CardContent>
               <ul className="space-y-2">
-                {snapshot.improvements.map((item) => (
-                  <li key={item} className="flex items-start gap-2 text-sm">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 text-amber-600" />
+                {analysis.improvements.map((item, idx) => (
+                  <li key={idx} className="flex items-start gap-2 text-sm">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -378,58 +465,60 @@ export default function ReviewPage() {
           </Card>
         </section>
 
-        <section>
-          <Card className="border-border/80">
-            <CardHeader>
-              <CardTitle className="text-lg">Enhanced Transcript</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {snapshot.transcript.map((line, idx) => {
-                const isCandidate = line.speaker === "Candidate";
-                return (
-                  <div key={`${line.speaker}-${idx}`} className="space-y-2">
-                    <div className={`flex ${isCandidate ? "justify-end" : "justify-start"}`}>
-                      <div
-                        className={`max-w-[90%] rounded-lg border px-4 py-3 text-sm md:max-w-[75%] ${
-                          isCandidate
-                            ? "border-sky-500/30 bg-sky-500/10"
-                            : "border-border/80 bg-muted/30"
-                        }`}
-                      >
-                        <p className="mb-1 text-xs font-medium text-muted-foreground">{line.speaker}</p>
-                        <p className="leading-relaxed">{line.text}</p>
-                      </div>
-                    </div>
-                    {line.deepDive ? (
-                      <div className="flex justify-end">
-                        <div className="max-w-[90%] rounded-lg border border-violet-500/30 bg-violet-500/10 p-3 text-xs md:max-w-[65%]">
-                          <p className="mb-1 inline-flex items-center gap-1 font-medium text-violet-800">
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            AI Deep Dive
-                          </p>
-                          <p className="text-muted-foreground">{line.deepDive}</p>
+        {transcriptWithAnalysis && transcriptWithAnalysis.length > 0 && (
+          <section>
+            <Card className="border-border/80">
+              <CardHeader>
+                <CardTitle className="text-lg">Enhanced Transcript</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {transcriptWithAnalysis.map((line, idx) => {
+                  const isCandidate = line.speaker === "Candidate";
+                  return (
+                    <div key={idx} className="space-y-2">
+                      <div className={`flex ${isCandidate ? "justify-end" : "justify-start"}`}>
+                        <div
+                          className={`max-w-[90%] rounded-lg border px-4 py-3 text-sm md:max-w-[75%] ${
+                            isCandidate
+                              ? "border-sky-500/30 bg-sky-500/10"
+                              : "border-border/80 bg-muted/30"
+                          }`}
+                        >
+                          <p className="mb-1 text-xs font-medium text-muted-foreground">{line.speaker}</p>
+                          <p className="leading-relaxed">{line.text}</p>
                         </div>
                       </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-              {recordingUrl ? (
-                <>
-                  <div className="h-px w-full bg-border/80" />
-                  <div>
-                    <p className="mb-2 text-sm font-medium">Interview Recording</p>
-                    <video
-                      controls
-                      src={recordingUrl}
-                      className="aspect-video w-full rounded-lg border border-border/80 bg-black"
-                    />
-                  </div>
-                </>
-              ) : null}
-            </CardContent>
-          </Card>
-        </section>
+                      {line.deepDive && (
+                        <div className="flex justify-end">
+                          <div className="max-w-[90%] rounded-lg border border-violet-500/30 bg-violet-500/10 p-3 text-xs md:max-w-[65%]">
+                            <p className="mb-1 inline-flex items-center gap-1 font-medium text-violet-800">
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              AI Deep Dive
+                            </p>
+                            <p className="text-muted-foreground">{line.deepDive}</p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {recordingUrl && (
+                  <>
+                    <div className="h-px w-full bg-border/80" />
+                    <div>
+                      <p className="mb-2 text-sm font-medium">Interview Recording</p>
+                      <video
+                        controls
+                        src={recordingUrl}
+                        className="aspect-video w-full rounded-lg border border-border/80 bg-black"
+                      />
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </section>
+        )}
       </div>
     </main>
   );

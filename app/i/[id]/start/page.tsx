@@ -104,18 +104,25 @@ export default function ActiveInterviewRoomPage() {
   const [connectionStatus, setConnectionStatus] = React.useState<"connecting" | "connected" | "error">("connecting");
   const [micLevel, setMicLevel] = React.useState(0);
   const connectionStatusRef = React.useRef(connectionStatus);
+  const conversationStateRef = React.useRef(conversationState);
+  const isEndingInterviewRef = React.useRef(isEndingInterview);
   const micLevelUpdateRef = React.useRef<number>(0);
   const endInterviewRef = React.useRef<(() => Promise<void>) | null>(null);
   const firstResponseReceivedRef = React.useRef(false);
+  const readyForCandidateSpeechRef = React.useRef(false);
+  const responseInProgressRef = React.useRef(false);
   const outputAudioContextRef = React.useRef<AudioContext | null>(null);
   const outputAudioQueueRef = React.useRef<Int16Array[]>([]);
   const outputAudioNextStartRef = React.useRef<number>(0);
   const OUTPUT_SAMPLE_RATE = 24000;
   connectionStatusRef.current = connectionStatus;
+  conversationStateRef.current = conversationState;
+  isEndingInterviewRef.current = isEndingInterview;
   const recordingConsent = searchParams.get("recording") === "1";
   const interviewSessionId = searchParams.get("session") ?? params.id;
 
-  const playOutputAudio = React.useCallback((pcmInt16: Int16Array) => {
+  const playOutputAudioRef = React.useRef<(pcmInt16: Int16Array) => void>();
+  playOutputAudioRef.current = (pcmInt16: Int16Array) => {
     const ctx = outputAudioContextRef.current;
     if (!ctx || pcmInt16.length === 0) return;
     const float32 = new Float32Array(pcmInt16.length);
@@ -132,11 +139,26 @@ export default function ActiveInterviewRoomPage() {
     source.start(start);
     source.stop(start + buf.duration);
     outputAudioNextStartRef.current = start + buf.duration;
-  }, []);
+  };
 
   React.useEffect(() => {
+    // Don't setup if interview is ending
+    if (isEndingInterview) return;
+    
+    // AbortController to cancel fetch if component unmounts (React Strict Mode)
+    const abortController = new AbortController();
+    let isMounted = true;
+
+    // Close any existing connection before creating a new one
+    if (wsRef.current) {
+      console.log("[Realtime] Closing existing WebSocket before new setup");
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+
     async function setupRealtime() {
       try {
+        console.log("[Realtime] Starting setup...");
         const response = await fetch("/api/realtime-session", {
           method: "POST",
           headers: {
@@ -145,7 +167,14 @@ export default function ActiveInterviewRoomPage() {
           body: JSON.stringify({
             interviewId: interviewSessionId,
           }),
+          signal: abortController.signal,
         });
+
+        // Check if component was unmounted during fetch
+        if (!isMounted) {
+          console.log("[Realtime] Component unmounted during fetch, aborting setup");
+          return;
+        }
 
         const data = await response.json().catch(() => ({}));
 
@@ -166,18 +195,27 @@ export default function ActiveInterviewRoomPage() {
           return;
         }
 
+        // Double-check we're still mounted before creating WebSocket
+        if (!isMounted) {
+          console.log("[Realtime] Component unmounted, skipping WebSocket creation");
+          return;
+        }
+
         const protocol = `openai-insecure-api-key.${data.clientSecret}`;
         const wsUrl = `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(data.model)}`;
-        console.log("[Realtime] Connecting to:", wsUrl);
-        console.log("[Realtime] Client secret:", data.clientSecret?.slice(0, 10) + "...");
+        console.log("[Realtime] Creating WebSocket connection to:", wsUrl);
         
         const ws = new WebSocket(wsUrl, ["realtime", protocol]);
         wsRef.current = ws;
 
         let responseCreateSent = false;
         const sendResponseCreate = () => {
-          if (responseCreateSent || ws.readyState !== WebSocket.OPEN) return;
+          if (responseCreateSent || ws.readyState !== WebSocket.OPEN) {
+            console.log("[Realtime] sendResponseCreate blocked:", { responseCreateSent, readyState: ws.readyState });
+            return;
+          }
           responseCreateSent = true;
+          console.log("[Realtime] Sending initial response.create");
           try {
             ws.send(JSON.stringify({ type: "response.create" }));
           } catch {
@@ -203,6 +241,8 @@ export default function ActiveInterviewRoomPage() {
         });
 
         ws.addEventListener("error", (e) => {
+          // Don't show error if we're intentionally ending the interview
+          if (isEndingInterviewRef.current) return;
           console.error("[Realtime] WebSocket ERROR:", e);
           toast.error("Realtime connection error occurred.");
           setConnectionStatus("error");
@@ -273,12 +313,21 @@ export default function ActiveInterviewRoomPage() {
                     timestamp: new Date().toISOString(),
                   },
                 ]);
+                // Delay enabling speech detection to prevent VAD from triggering
+                // on AI's own audio output ending (echo/feedback prevention)
+                setTimeout(() => {
+                  readyForCandidateSpeechRef.current = true;
+                }, 1500);
               }
             }
 
             if (serverEvent.type === "response.created") {
               setConversationState("thinking");
               outputAudioNextStartRef.current = 0;
+              // Mark that a response is being generated
+              responseInProgressRef.current = true;
+              // Disable speech detection while AI is generating a response
+              readyForCandidateSpeechRef.current = false;
             }
 
             // AI ses çıkışını oynat
@@ -292,7 +341,7 @@ export default function ActiveInterviewRoomPage() {
                   outputAudioContextRef.current = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE });
                 }
                 const ctx = outputAudioContextRef.current;
-                const play = () => playOutputAudio(int16);
+                const play = () => playOutputAudioRef.current?.(int16);
                 if (ctx.state === "suspended") {
                   ctx.resume().then(play);
                 } else {
@@ -336,6 +385,8 @@ export default function ActiveInterviewRoomPage() {
               }
             }
             if (serverEvent.type === "response.done") {
+              // Mark that response generation is complete
+              responseInProgressRef.current = false;
               const output = serverEvent.response?.output ?? [];
               const endCall = output.some(
                 (item: { type?: string; name?: string }) =>
@@ -344,12 +395,44 @@ export default function ActiveInterviewRoomPage() {
               if (endCall) endInterviewRef.current?.();
             }
 
-            // Server VAD speech events (optional UI feedback)
+            // Server VAD speech events - with guards to prevent double responses
             if (serverEvent.type === "input_audio_buffer.speech_started") {
-              setConversationState("candidate-speaking");
+              // Only mark as candidate speaking if system is ready for speech
+              if (readyForCandidateSpeechRef.current) {
+                setConversationState("candidate-speaking");
+              }
             }
             if (serverEvent.type === "input_audio_buffer.speech_stopped") {
-              setConversationState("thinking");
+              // Only trigger response if:
+              // 1. System is ready for candidate speech (AI finished + delay passed)
+              // 2. Candidate was actually speaking
+              // 3. No response is currently in progress
+              const canTriggerResponse =
+                readyForCandidateSpeechRef.current &&
+                conversationStateRef.current === "candidate-speaking" &&
+                !responseInProgressRef.current;
+              
+              console.log("[Realtime] speech_stopped:", {
+                ready: readyForCandidateSpeechRef.current,
+                state: conversationStateRef.current,
+                inProgress: responseInProgressRef.current,
+                canTrigger: canTriggerResponse
+              });
+              
+              if (canTriggerResponse) {
+                console.log("[Realtime] Triggering response.create after candidate speech");
+                setConversationState("thinking");
+                readyForCandidateSpeechRef.current = false; // Prevent multiple triggers
+                responseInProgressRef.current = true; // Mark response as starting
+                // Manually trigger AI response after candidate stops speaking
+                if (ws.readyState === WebSocket.OPEN) {
+                  try {
+                    ws.send(JSON.stringify({ type: "response.create" }));
+                  } catch {
+                    // ignore send errors
+                  }
+                }
+              }
             }
 
             // Hata event'ini logla
@@ -365,17 +448,18 @@ export default function ActiveInterviewRoomPage() {
 
         ws.addEventListener("close", (event) => {
           console.log("[Realtime] WebSocket CLOSE:", { code: event.code, reason: event.reason, wasClean: event.wasClean });
-          if (!isEndingInterview) {
+          // Use ref to get current value (state might be stale in closure)
+          if (!isEndingInterviewRef.current) {
             setConversationState("thinking");
             setConnectionStatus("error");
             if (event.code !== 1000 && event.code !== 1001) {
               const reason = event.reason || "";
               const msg =
                 reason.length > 0
-                  ? `Bağlantı kapandı: ${reason}`
-                  : `Bağlantı kapandı (kod: ${event.code}). Sayfayı yenileyin.`;
+                  ? `Connection closed: ${reason}`
+                  : `Connection closed (code: ${event.code}). Please refresh the page.`;
               toast.error(msg);
-              setQuestionText("Bağlantı kesildi. Sayfayı yenileyip tekrar deneyin.");
+              setQuestionText("Connection lost. Please refresh and try again.");
             }
           }
         });
@@ -390,16 +474,26 @@ export default function ActiveInterviewRoomPage() {
         }, 12000);
         (ws as any).__connectTimeout = connectTimeout;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Bağlantı kurulamadı.";
+        // Ignore abort errors (component unmounted)
+        if (err instanceof Error && err.name === "AbortError") {
+          console.log("[Realtime] Fetch aborted (component unmounted)");
+          return;
+        }
+        const message = err instanceof Error ? err.message : "Connection failed.";
         toast.error(message);
         setConnectionStatus("error");
-        setQuestionText("Bağlantı kurulamadı. Sayfayı yenileyin.");
+        setQuestionText("Connection failed. Please refresh the page.");
       }
     }
 
     void setupRealtime();
 
     return () => {
+      // Mark as unmounted and abort any pending fetch
+      isMounted = false;
+      abortController.abort();
+      console.log("[Realtime] Cleanup: aborting and closing connections");
+      
       const ws = wsRef.current;
       if (ws) {
         const t = (ws as any).__connectTimeout;
@@ -412,8 +506,10 @@ export default function ActiveInterviewRoomPage() {
         outputAudioContextRef.current = null;
       }
       firstResponseReceivedRef.current = false;
+      readyForCandidateSpeechRef.current = false;
+      responseInProgressRef.current = false;
     };
-  }, [interviewSessionId, isEndingInterview, playOutputAudio]);
+  }, [interviewSessionId, isEndingInterview]);
 
   React.useEffect(() => {
     async function setupCamera() {
@@ -450,7 +546,11 @@ export default function ActiveInterviewRoomPage() {
 
           source.connect(vadAnalyser);
           source.connect(processor);
-          processor.connect(audioContext.destination);
+          // Connect to a silent gain node instead of destination to prevent feedback loop
+          const silentGain = audioContext.createGain();
+          silentGain.gain.value = 0;
+          silentGain.connect(audioContext.destination);
+          processor.connect(silentGain);
 
           const pcmBuffer = new Int16Array(2048);
 
@@ -461,7 +561,11 @@ export default function ActiveInterviewRoomPage() {
               pcmBuffer[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
             }
 
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            // Don't send audio while AI is speaking to prevent echo-triggered double responses
+            const currentState = conversationStateRef.current;
+            const shouldSendAudio = currentState !== "ai-speaking";
+
+            if (shouldSendAudio && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               const audioBase64 = btoa(
                 String.fromCharCode.apply(
                   null,

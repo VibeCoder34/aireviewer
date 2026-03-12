@@ -192,35 +192,75 @@ export async function POST(request: NextRequest) {
     candidateOrgId = newCandidate.org_id ?? job.org_id ?? null;
   }
 
-  // Either resume the latest PENDING interview or create a new IN_PROGRESS one.
+  // Check if candidate already has an interview
   const {
-    data: latestInterview,
-    error: latestInterviewError,
+    data: existingInterview,
+    error: existingInterviewError,
   } = await supabase
     .from("interviews")
-    .select("id, status")
+    .select("id, status, created_at")
     .eq("candidate_id", candidateId)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
 
-  if (latestInterviewError) {
+  if (existingInterviewError) {
     return NextResponse.json(
-      { error: latestInterviewError.message },
+      { error: existingInterviewError.message },
       { status: 500 },
     );
   }
 
   let interviewId: string;
 
-  if (latestInterview && latestInterview.status === "PENDING") {
+  // If candidate already completed an interview, don't allow another one
+  if (existingInterview && existingInterview.status === "COMPLETED") {
+    return NextResponse.json(
+      { error: "You have already completed this interview. Each candidate can only take the interview once." },
+      { status: 403 },
+    );
+  }
+
+  // If candidate has an interview in progress, check if it's stale (older than 1 hour)
+  if (existingInterview && existingInterview.status === "IN_PROGRESS") {
+    const createdAt = new Date(existingInterview.created_at);
+    const now = new Date();
+    const hoursSinceCreation = (now.getTime() - createdAt.getTime()) / (1000 * 60 * 60);
+    
+    // If interview is older than 1 hour, auto-complete it as stale
+    if (hoursSinceCreation > 1) {
+      await supabase
+        .from("interviews")
+        .update({
+          status: "COMPLETED",
+          ended_at: new Date().toISOString(),
+        })
+        .eq("id", existingInterview.id);
+      
+      // Now treat it as completed - don't allow another interview
+      return NextResponse.json(
+        { error: "Your previous interview session has expired. Each candidate can only take the interview once." },
+        { status: 403 },
+      );
+    }
+    
+    // Interview is recent and in progress - let them continue
+    return NextResponse.json({
+      interviewId: existingInterview.id,
+      candidateId,
+      resumed: true,
+    });
+  }
+
+  // If there's a PENDING interview, resume it
+  if (existingInterview && existingInterview.status === "PENDING") {
     const { data: resumed, error: resumeError } = await supabase
       .from("interviews")
       .update({
         status: "IN_PROGRESS",
         ended_at: null,
       })
-      .eq("id", latestInterview.id)
+      .eq("id", existingInterview.id)
       .select("id")
       .maybeSingle();
 
@@ -233,6 +273,7 @@ export async function POST(request: NextRequest) {
 
     interviewId = resumed.id;
   } else {
+    // No existing interview - create a new one
     const { data: interview, error: interviewError } = await supabase
       .from("interviews")
       .insert({

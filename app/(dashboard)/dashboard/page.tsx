@@ -16,29 +16,34 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+
 type RecentCandidate = {
   id: string;
   name: string;
   position: string;
   score: number;
-  isNew?: boolean;
+  status: string;
+  isNew: boolean;
 };
 
-const recentCandidates: RecentCandidate[] = [
-  { id: "c-101", name: "Aylin Demir", position: "Senior Frontend Dev", score: 91, isNew: true },
-  { id: "c-102", name: "Mert Kaya", position: "Product Manager", score: 73 },
-  { id: "c-103", name: "Selin Aras", position: "Data Analyst", score: 56, isNew: true },
-  { id: "c-104", name: "Deniz Kurt", position: "UX Designer", score: 82 },
-  { id: "c-105", name: "Emre Yilmaz", position: "AI Engineer", score: 88 },
-];
+type TopPerformer = {
+  name: string;
+  role: string;
+  score: number;
+};
 
-const topPerformers = [
-  { name: "Aylin Demir", role: "Senior Frontend Dev", score: 95 },
-  { name: "Emre Yilmaz", role: "AI Engineer", score: 92 },
-  { name: "Nehir Cakir", role: "Product Manager", score: 90 },
-  { name: "Derin Aksoy", role: "Backend Engineer", score: 89 },
-  { name: "Bora Aslan", role: "Data Analyst", score: 87 },
-];
+type DashboardStats = {
+  activeJobs: number;
+  totalInterviews: number;
+  hoursSaved: string;
+  candidateQuality: number;
+  recentCandidates: RecentCandidate[];
+  topPerformers: TopPerformer[];
+  weeklyChange: {
+    jobs: number;
+    interviews: number;
+  };
+};
 
 function scoreBadge(score: number) {
   if (score > 80) return "default";
@@ -63,7 +68,37 @@ function DashboardSkeleton() {
 }
 
 export default function DashboardPage() {
-  const [isLoading] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [stats, setStats] = React.useState<DashboardStats | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    async function fetchStats() {
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const response = await fetch("/api/dashboard/stats");
+
+        if (!response.ok) {
+          throw new Error("Failed to fetch dashboard stats");
+        }
+
+        const data = (await response.json()) as DashboardStats;
+        setStats(data);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "An error occurred");
+      } finally {
+        setIsLoading(false);
+      }
+    }
+
+    void fetchStats();
+  }, []);
+
+  const estimatedROI = stats
+    ? `$${Math.round(parseInt(stats.hoursSaved) * 60).toLocaleString()}`
+    : "$0";
 
   return (
     <main className="w-full bg-background px-4 py-6 md:px-8 lg:px-10">
@@ -78,7 +113,7 @@ export default function DashboardPage() {
             </p>
           </div>
           <Button asChild>
-            <Link href="/review/intv-1002">
+            <Link href="/jobs">
               <Plus className="h-4 w-4" />
               New Interview
             </Link>
@@ -87,7 +122,22 @@ export default function DashboardPage() {
 
         {isLoading ? <DashboardSkeleton /> : null}
 
-        {!isLoading ? (
+        {error ? (
+          <Card className="border-destructive/50 bg-destructive/10">
+            <CardContent className="py-8 text-center">
+              <p className="text-destructive">{error}</p>
+              <Button
+                variant="outline"
+                className="mt-4"
+                onClick={() => window.location.reload()}
+              >
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {!isLoading && !error && stats ? (
           <>
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Card className="transition-colors hover:border-primary/50">
@@ -98,8 +148,12 @@ export default function DashboardPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-3xl font-semibold tracking-tight">12</p>
-                  <p className="text-sm text-muted-foreground">+2 from last week</p>
+                  <p className="text-3xl font-semibold tracking-tight">{stats.activeJobs}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {stats.weeklyChange.jobs > 0
+                      ? `+${stats.weeklyChange.jobs} from last week`
+                      : "No new jobs this week"}
+                  </p>
                 </CardContent>
               </Card>
 
@@ -111,7 +165,7 @@ export default function DashboardPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-3xl font-semibold tracking-tight">148</p>
+                  <p className="text-3xl font-semibold tracking-tight">{stats.totalInterviews}</p>
                   <p className="text-sm text-muted-foreground">Last 30 days</p>
                 </CardContent>
               </Card>
@@ -124,8 +178,8 @@ export default function DashboardPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-3xl font-semibold tracking-tight">74h</p>
-                  <p className="text-sm text-muted-foreground">Estimated ROI: $4,200</p>
+                  <p className="text-3xl font-semibold tracking-tight">{stats.hoursSaved}</p>
+                  <p className="text-sm text-muted-foreground">Estimated ROI: {estimatedROI}</p>
                 </CardContent>
               </Card>
 
@@ -137,7 +191,9 @@ export default function DashboardPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-3xl font-semibold tracking-tight">72%</p>
+                  <p className="text-3xl font-semibold tracking-tight">
+                    {stats.candidateQuality > 0 ? `${stats.candidateQuality}%` : "N/A"}
+                  </p>
                   <p className="text-sm text-muted-foreground">Based on AI Evaluation</p>
                 </CardContent>
               </Card>
@@ -149,37 +205,50 @@ export default function DashboardPage() {
                   <CardTitle className="text-base">Recent Candidates</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Candidate Name</TableHead>
-                        <TableHead>Position</TableHead>
-                        <TableHead>AI Score</TableHead>
-                        <TableHead className="text-right">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {recentCandidates.map((candidate) => (
-                        <TableRow key={candidate.id}>
-                          <TableCell>
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium">{candidate.name}</span>
-                              {candidate.isNew ? <Badge variant="secondary">New</Badge> : null}
-                            </div>
-                          </TableCell>
-                          <TableCell>{candidate.position}</TableCell>
-                          <TableCell>
-                            <Badge variant={scoreBadge(candidate.score)}>{candidate.score}/100</Badge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button size="sm" variant="outline">
-                              Quick View
-                            </Button>
-                          </TableCell>
+                  {stats.recentCandidates.length === 0 ? (
+                    <div className="py-8 text-center text-muted-foreground">
+                      <p>No candidates yet.</p>
+                      <p className="text-sm">Share your job links to start receiving applications.</p>
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Candidate Name</TableHead>
+                          <TableHead>Position</TableHead>
+                          <TableHead>AI Score</TableHead>
+                          <TableHead className="text-right">Action</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {stats.recentCandidates.map((candidate) => (
+                          <TableRow key={candidate.id}>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium">{candidate.name}</span>
+                                {candidate.isNew ? <Badge variant="secondary">New</Badge> : null}
+                              </div>
+                            </TableCell>
+                            <TableCell>{candidate.position}</TableCell>
+                            <TableCell>
+                              {candidate.score > 0 ? (
+                                <Badge variant={scoreBadge(candidate.score)}>
+                                  {candidate.score}/100
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline">Pending</Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button size="sm" variant="outline" asChild>
+                                <Link href={`/review/${candidate.id}`}>Quick View</Link>
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
                 </CardContent>
               </Card>
 
@@ -191,23 +260,30 @@ export default function DashboardPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <ul className="space-y-3">
-                    {topPerformers.map((candidate) => (
-                      <li
-                        key={candidate.name}
-                        className="flex items-center justify-between rounded-lg border border-border bg-background/70 px-3 py-2"
-                      >
-                        <div>
-                          <p className="text-sm font-medium">{candidate.name}</p>
-                          <p className="text-xs text-muted-foreground">{candidate.role}</p>
-                        </div>
-                        <span className="inline-flex items-center gap-1 text-sm font-semibold">
-                          <Star className="h-3.5 w-3.5 text-amber-500" />
-                          {candidate.score}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  {stats.topPerformers.length === 0 ? (
+                    <div className="py-8 text-center text-muted-foreground">
+                      <p>No top performers yet.</p>
+                      <p className="text-sm">Complete some interviews to see rankings.</p>
+                    </div>
+                  ) : (
+                    <ul className="space-y-3">
+                      {stats.topPerformers.map((candidate, idx) => (
+                        <li
+                          key={`${candidate.name}-${idx}`}
+                          className="flex items-center justify-between rounded-lg border border-border bg-background/70 px-3 py-2"
+                        >
+                          <div>
+                            <p className="text-sm font-medium">{candidate.name}</p>
+                            <p className="text-xs text-muted-foreground">{candidate.role}</p>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-sm font-semibold">
+                            <Star className="h-3.5 w-3.5 text-amber-500" />
+                            {candidate.score}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </CardContent>
               </Card>
             </div>

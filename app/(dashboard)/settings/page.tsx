@@ -1,7 +1,8 @@
 "use client";
 
-import { Building2, Mail, Mic, Palette, Settings, SlidersHorizontal, Zap } from "lucide-react";
+import { Building2, Loader2, Mail, Mic, Palette, Save, Settings, SlidersHorizontal, Zap } from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
 
 import { EmailSettings } from "@/components/EmailSettings";
 import { Button } from "@/components/ui/button";
@@ -12,31 +13,161 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { buildJobEmailTemplates } from "@/lib/mock-data";
 import type { JobEmailTemplates } from "@/lib/types";
 
+type OrganizationSettings = {
+  ai?: {
+    voice?: "neutral" | "male" | "female";
+    difficulty?: number;
+    customGreeting?: string;
+  };
+  branding?: {
+    color?: string;
+  };
+  notifications?: {
+    emailEnabled?: boolean;
+  };
+  emailTemplates?: JobEmailTemplates;
+};
+
+const defaultEmailTemplates: JobEmailTemplates = {
+  welcome: {
+    enabled: true,
+    subject: "Welcome to the interview process at {{company_name}}",
+    body: "Hi {{candidate_name}},\n\nThank you for your interest in the {{job_title}} role at {{company_name}}.\n\nBest regards,\nThe Talent Team",
+  },
+  completion: {
+    enabled: true,
+    subject: "Thanks for completing your {{job_title}} interview",
+    body: "Hi {{candidate_name}},\n\nThank you for completing your interview for the {{job_title}} position at {{company_name}}.\n\nBest regards,\nThe Talent Team",
+  },
+  statusUpdate: {
+    enabled: true,
+    subject: "Update on your {{job_title}} application",
+    body: "Hi {{candidate_name}},\n\nWe wanted to share an update regarding your {{job_title}} application at {{company_name}}.\n\nBest regards,\nThe Talent Team",
+  },
+};
+
 export default function SettingsPage() {
-  const [isLoading] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [isSaving, setIsSaving] = React.useState(false);
+  const [hasChanges, setHasChanges] = React.useState(false);
+
   const [voice, setVoice] = React.useState("neutral");
   const [difficulty, setDifficulty] = React.useState(6);
   const [customGreeting, setCustomGreeting] = React.useState(
-    "Welcome to AIHR. I will guide you through a structured interview for this role.",
+    "Welcome to AIHR. I will guide you through a structured interview for this role."
   );
-  const [companyName, setCompanyName] = React.useState("AIHR Recruiting Inc.");
+  const [companyName, setCompanyName] = React.useState("");
   const [emailNotifications, setEmailNotifications] = React.useState(true);
   const [brandingColor, setBrandingColor] = React.useState("#5b72ff");
-  const [defaultJobTitle, setDefaultJobTitle] = React.useState("Senior Frontend Engineer");
-  const [emailTemplates, setEmailTemplates] = React.useState<JobEmailTemplates>(
-    buildJobEmailTemplates("Senior Frontend Engineer"),
-  );
+  const [emailTemplates, setEmailTemplates] = React.useState<JobEmailTemplates>(defaultEmailTemplates);
+
+  const fetchSettings = React.useCallback(async () => {
+    setIsLoading(true);
+
+    try {
+      const response = await fetch("/api/settings");
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch settings");
+      }
+
+      const data = (await response.json()) as {
+        organizationName: string;
+        settings: OrganizationSettings;
+      };
+
+      setCompanyName(data.organizationName);
+      setVoice(data.settings.ai?.voice ?? "neutral");
+      setDifficulty(data.settings.ai?.difficulty ?? 6);
+      setCustomGreeting(
+        data.settings.ai?.customGreeting ??
+          "Welcome to AIHR. I will guide you through a structured interview for this role."
+      );
+      setBrandingColor(data.settings.branding?.color ?? "#5b72ff");
+      setEmailNotifications(data.settings.notifications?.emailEnabled ?? true);
+
+      if (data.settings.emailTemplates) {
+        setEmailTemplates(data.settings.emailTemplates);
+      }
+
+      setHasChanges(false);
+    } catch (error) {
+      toast.error("Failed to load settings");
+      console.error(error);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void fetchSettings();
+  }, [fetchSettings]);
+
+  const handleChange = React.useCallback(() => {
+    setHasChanges(true);
+  }, []);
+
+  async function handleSave() {
+    setIsSaving(true);
+
+    try {
+      const response = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationName: companyName,
+          settings: {
+            ai: {
+              voice,
+              difficulty,
+              customGreeting,
+            },
+            branding: {
+              color: brandingColor,
+            },
+            notifications: {
+              emailEnabled: emailNotifications,
+            },
+            emailTemplates,
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to save settings");
+      }
+
+      toast.success("Settings saved successfully");
+      setHasChanges(false);
+    } catch (error) {
+      toast.error("Failed to save settings");
+      console.error(error);
+    } finally {
+      setIsSaving(false);
+    }
+  }
 
   return (
     <main className="w-full bg-background px-4 py-6 md:px-8 lg:px-10">
       <div className="mx-auto w-full max-w-5xl space-y-6">
-        <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-          <Settings className="h-5 w-5 text-primary" />
-          Advanced Configuration
-        </h1>
+        <div className="flex items-center justify-between">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+            <Settings className="h-5 w-5 text-primary" />
+            Advanced Configuration
+          </h1>
+          {hasChanges && (
+            <Button onClick={handleSave} disabled={isSaving}>
+              {isSaving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              Save Changes
+            </Button>
+          )}
+        </div>
 
         {isLoading ? (
           <div className="space-y-4">
@@ -62,7 +193,10 @@ export default function SettingsPage() {
                   </p>
                   <RadioGroup
                     value={voice}
-                    onValueChange={setVoice}
+                    onValueChange={(value) => {
+                      setVoice(value);
+                      handleChange();
+                    }}
                     className="grid gap-3 sm:grid-cols-3"
                   >
                     {[
@@ -91,7 +225,10 @@ export default function SettingsPage() {
                     max={10}
                     step={1}
                     value={[difficulty]}
-                    onValueChange={(value) => setDifficulty(value[0] ?? 1)}
+                    onValueChange={(value) => {
+                      setDifficulty(value[0] ?? 1);
+                      handleChange();
+                    }}
                     aria-label="Interview difficulty"
                   />
                 </div>
@@ -103,7 +240,10 @@ export default function SettingsPage() {
                   <Textarea
                     id="custom-greeting"
                     value={customGreeting}
-                    onChange={(event) => setCustomGreeting(event.target.value)}
+                    onChange={(event) => {
+                      setCustomGreeting(event.target.value);
+                      handleChange();
+                    }}
                     className="min-h-28"
                   />
                 </div>
@@ -125,7 +265,10 @@ export default function SettingsPage() {
                   <Input
                     id="company-name"
                     value={companyName}
-                    onChange={(event) => setCompanyName(event.target.value)}
+                    onChange={(event) => {
+                      setCompanyName(event.target.value);
+                      handleChange();
+                    }}
                   />
                 </div>
 
@@ -141,7 +284,10 @@ export default function SettingsPage() {
                   </div>
                   <Switch
                     checked={emailNotifications}
-                    onCheckedChange={setEmailNotifications}
+                    onCheckedChange={(checked) => {
+                      setEmailNotifications(checked);
+                      handleChange();
+                    }}
                     aria-label="Toggle HR email notifications"
                   />
                 </div>
@@ -156,15 +302,14 @@ export default function SettingsPage() {
                       id="branding-color"
                       type="color"
                       value={brandingColor}
-                      onChange={(event) => setBrandingColor(event.target.value)}
+                      onChange={(event) => {
+                        setBrandingColor(event.target.value);
+                        handleChange();
+                      }}
                       className="h-10 w-14 cursor-pointer rounded-md border border-border bg-background p-1"
                     />
                     <Input value={brandingColor} readOnly className="max-w-[180px]" />
                   </div>
-                </div>
-
-                <div className="flex justify-end">
-                  <Button>Save Configuration</Button>
                 </div>
               </CardContent>
             </Card>
@@ -177,26 +322,30 @@ export default function SettingsPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <label htmlFor="default-email-job-title" className="text-sm font-medium">
-                    Default Job Title for Preview
-                  </label>
-                  <Input
-                    id="default-email-job-title"
-                    value={defaultJobTitle}
-                    onChange={(event) => setDefaultJobTitle(event.target.value)}
-                    placeholder="Senior Frontend Engineer"
-                  />
-                </div>
-
                 <EmailSettings
                   value={emailTemplates}
-                  onChange={setEmailTemplates}
-                  jobTitle={defaultJobTitle || "{{job_title}}"}
-                  companyName={companyName}
+                  onChange={(templates) => {
+                    setEmailTemplates(templates);
+                    handleChange();
+                  }}
+                  jobTitle="{{job_title}}"
+                  companyName={companyName || "{{company_name}}"}
                 />
               </CardContent>
             </Card>
+
+            {hasChanges && (
+              <div className="flex justify-end">
+                <Button onClick={handleSave} disabled={isSaving} size="lg">
+                  {isSaving ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  Save Configuration
+                </Button>
+              </div>
+            )}
           </>
         ) : null}
       </div>

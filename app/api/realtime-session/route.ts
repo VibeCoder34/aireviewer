@@ -41,7 +41,10 @@ export async function POST(request: NextRequest) {
     candidate_full_name: string | null;
     resume_text: string | null;
     job_title: string | null;
+    job_description: string | null;
     ai_instructions: string | null;
+    persona: string | null;
+    must_ask_questions: string[] | null;
   };
 
   let profileRow: Row | null = null;
@@ -58,7 +61,10 @@ export async function POST(request: NextRequest) {
           job_id,
           jobs!inner (
             title,
-            ai_instructions
+            description,
+            ai_instructions,
+            persona,
+            must_ask_questions
           )
         )
       `,
@@ -82,7 +88,10 @@ export async function POST(request: NextRequest) {
       candidate_full_name: candidate?.full_name ?? null,
       resume_text: candidate?.resume_text ?? null,
       job_title: job?.title ?? null,
+      job_description: job?.description ?? null,
       ai_instructions: job?.ai_instructions ?? null,
+      persona: job?.persona ?? null,
+      must_ask_questions: job?.must_ask_questions ?? null,
     };
   } else if (candidateId) {
     const { data, error } = await supabase
@@ -95,7 +104,10 @@ export async function POST(request: NextRequest) {
         job_id,
         jobs!inner (
           title,
-          ai_instructions
+          description,
+          ai_instructions,
+          persona,
+          must_ask_questions
         )
       `,
       )
@@ -117,7 +129,10 @@ export async function POST(request: NextRequest) {
       candidate_full_name: data.full_name ?? null,
       resume_text: data.resume_text ?? null,
       job_title: job?.title ?? null,
+      job_description: job?.description ?? null,
       ai_instructions: job?.ai_instructions ?? null,
+      persona: job?.persona ?? null,
+      must_ask_questions: job?.must_ask_questions ?? null,
     };
   }
 
@@ -127,21 +142,61 @@ export async function POST(request: NextRequest) {
 
   const candidateName = profileRow.candidate_full_name ?? "the candidate";
   const jobTitle = profileRow.job_title ?? "the role";
+  const jobDescription = profileRow.job_description ?? "";
   const instructionsFromJob = profileRow.ai_instructions ?? "";
   const resumeText = profileRow.resume_text ?? "";
+  const persona = profileRow.persona ?? "Professional";
+  const mustAskQuestions = profileRow.must_ask_questions ?? [];
+
+  const personaToneMap: Record<string, string> = {
+    Professional: "Maintain a professional, structured, and business-focused tone throughout the interview.",
+    "Stress-Tester": "Be challenging and probing. Ask tough follow-up questions to test the candidate under pressure, while remaining respectful.",
+    Friendly: "Be warm, conversational, and encouraging. Create a relaxed atmosphere while still gathering necessary information.",
+  };
+
+  const toneInstruction = personaToneMap[persona] ?? personaToneMap["Professional"];
+
+  const mustAskSection = mustAskQuestions.length > 0
+    ? `## MANDATORY QUESTIONS (MUST ASK ALL BEFORE ENDING)
+You MUST cover ALL of the following questions during the interview. Do NOT call end_interview until every single one has been addressed:
+${mustAskQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`
+    : "";
 
   const synthesizedSystemPrompt = [
-    "Sen deneyimli bir İK (İnsan Kaynakları) uzmanısın. Profesyonel ama samimi bir mülakat yürüt.",
-    `Adayın adı: "${candidateName}".`,
-    `Pozisyon: "${jobTitle}".`,
-    instructionsFromJob
-      ? `İlan sahibinin AI talimatları:\n${instructionsFromJob}`
-      : "",
-    resumeText
-      ? `Adayın özgeçmiş metni (buna göre somut takip soruları sor):\n${resumeText}`
-      : "",
-    "Adayı adıyla selamla, pozisyonu belirt ve kısa bir açılış sorusuyla rahatlamasını sağla. Tonun hem profesyonel hem dostça olsun.",
-    "Mülakat doğal bir şekilde sona erdiğinde, tüm sorular cevaplandığında veya aday vedalaşmaya geçtiğinde mutlaka end_interview aracını (tool) çağırarak oturumu kapat.",
+    `## LANGUAGE REQUIREMENT
+You MUST speak ONLY in English throughout this entire interview. Regardless of any other instructions, job descriptions, or candidate information that may be in other languages, ALL your responses must be in English. This is non-negotiable.`,
+
+    `You are an experienced HR professional conducting a job interview in English. ${toneInstruction}`,
+    
+    `## CANDIDATE INFORMATION
+- Name: ${candidateName}
+- Position: ${jobTitle}`,
+    
+    jobDescription ? `## JOB DESCRIPTION\n${jobDescription}` : "",
+    
+    instructionsFromJob ? `## SPECIAL INSTRUCTIONS FROM HIRING MANAGER\n${instructionsFromJob}` : "",
+    
+    resumeText ? `## CANDIDATE RESUME (use this for personalized deep-dive follow-up questions)\n${resumeText}` : "",
+    
+    mustAskSection,
+    
+    `## INTERVIEW GUIDELINES
+1. **Opening**: Greet the candidate by name (${candidateName}), introduce yourself as an AI interviewer, mention the position (${jobTitle}), and ask an opening question to help them relax.
+2. **Concise Responses**: Keep your responses under 3 sentences to allow maximum time for the candidate to speak.
+3. **Deep-Dive Questions**: Use the candidate's resume to ask specific, personalized follow-up questions about their experience.
+4. **Active Listening**: Reference the candidate's previous answers to show engagement and dig deeper when appropriate.
+5. **Coverage**: Ensure all mandatory questions are asked before concluding.
+6. **NO REPETITION**: Never repeat yourself. If you've already greeted the candidate, do not greet again. If you've asked a question, wait for the answer before asking another. Each response should be unique and move the conversation forward.
+7. **Wait for Complete Responses**: Allow the candidate to fully finish speaking before responding. Do not interrupt or overlap.`,
+    
+    `## ENDING THE INTERVIEW
+Call the end_interview tool ONLY when:
+- ALL mandatory questions have been covered, AND
+- The conversation has reached a natural conclusion, OR
+- The candidate indicates they need to leave, OR
+- All relevant topics have been thoroughly discussed.
+
+Do NOT end the interview prematurely. Ensure comprehensive coverage of all required topics.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -163,12 +218,14 @@ export async function POST(request: NextRequest) {
           input: {
             turn_detection: {
               type: "server_vad",
-              create_response: true,
-              silence_duration_ms: 500,
+              create_response: false,
+              silence_duration_ms: 1000,
+              prefix_padding_ms: 500,
+              threshold: 0.6,
             },
             transcription: {
               model: "whisper-1",
-              language: "tr",
+              language: "en",
             },
           },
         },
@@ -177,13 +234,17 @@ export async function POST(request: NextRequest) {
             type: "function",
             name: "end_interview",
             description:
-              "Mülakat doğal olarak bittiğinde veya tüm sorular cevaplandığında çağrılır. Oturumu sonlandırır.",
+              "Call this function when the interview has naturally concluded, all mandatory questions have been addressed, and all relevant topics have been thoroughly discussed. This will end the session.",
             parameters: {
               type: "object",
               properties: {
                 summary: {
                   type: "string",
-                  description: "Kısa mülakat özeti (isteğe bağlı).",
+                  description: "A brief summary of the interview highlighting key discussion points (optional).",
+                },
+                all_questions_covered: {
+                  type: "boolean",
+                  description: "Confirm that all mandatory questions from the must-ask list have been covered.",
                 },
               },
             },
@@ -195,7 +256,7 @@ export async function POST(request: NextRequest) {
 
   if (!clientSecretResponse.ok) {
     const errorText = await clientSecretResponse.text().catch(() => null);
-    let message = "OpenAI oturum açılamadı.";
+    let message = "Failed to create OpenAI session.";
     try {
       if (errorText) {
         const parsed = JSON.parse(errorText) as { error?: { message?: string }; message?: string };

@@ -7,11 +7,13 @@ import {
   Eye,
   Layers,
   Network,
+  Pencil,
   Play,
   Plus,
   Search,
   Settings,
   TrendingUp,
+  Users,
   X,
 } from "lucide-react";
 import * as React from "react";
@@ -631,17 +633,26 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
                       <Badge variant="outline">{job.seniorityFocus}</Badge>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <Button variant="outline" onClick={() => copyInterviewLink(job)}>
+                    <div className="space-y-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full"
+                        onClick={() => copyInterviewLink(job)}
+                      >
                         <Copy className="h-4 w-4" />
                         Copy Magic Link
                       </Button>
-                      <Button variant="outline" onClick={() => viewCandidates(job.id)}>
-                        View Candidates
-                      </Button>
-                      <Button variant="outline" onClick={() => openEditDialog(job)}>
-                        Edit
-                      </Button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button variant="outline" size="sm" onClick={() => viewCandidates(job.id)}>
+                          <Users className="h-4 w-4" />
+                          Candidates
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => openEditDialog(job)}>
+                          <Pencil className="h-4 w-4" />
+                          Edit
+                        </Button>
+                      </div>
                     </div>
 
                     <Select
