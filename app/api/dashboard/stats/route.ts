@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClientServer } from "@/lib/supabase/server";
+import { JOB_STATUS, INTERVIEW_STATUS } from "@/lib/constants";
 
 type RecentCandidate = {
-  id: string;
+  interviewId: string | null;
   name: string;
   position: string;
   score: number;
@@ -20,6 +21,7 @@ type DashboardStats = {
   activeJobs: number;
   totalInterviews: number;
   hoursSaved: string;
+  avgInterviewDuration: string;
   candidateQuality: number;
   recentCandidates: RecentCandidate[];
   topPerformers: TopPerformer[];
@@ -57,7 +59,8 @@ export async function GET() {
       .from("jobs")
       .select("*", { count: "exact", head: true })
       .eq("org_id", orgId)
-      .eq("status", "ACTIVE");
+      .eq("status", JOB_STATUS.LIVE)
+      .is("deleted_at", null);
 
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -66,7 +69,8 @@ export async function GET() {
       .from("interviews")
       .select("*", { count: "exact", head: true })
       .eq("org_id", orgId)
-      .eq("status", "COMPLETED")
+      .eq("status", INTERVIEW_STATUS.COMPLETED)
+      .is("deleted_at", null)
       .gte("created_at", thirtyDaysAgo.toISOString());
 
     const sevenDaysAgo = new Date();
@@ -76,21 +80,24 @@ export async function GET() {
       .from("jobs")
       .select("*", { count: "exact", head: true })
       .eq("org_id", orgId)
-      .eq("status", "ACTIVE")
+      .eq("status", JOB_STATUS.LIVE)
+      .is("deleted_at", null)
       .gte("created_at", sevenDaysAgo.toISOString());
 
     const { count: lastWeekInterviews } = await supabase
       .from("interviews")
       .select("*", { count: "exact", head: true })
       .eq("org_id", orgId)
-      .eq("status", "COMPLETED")
+      .eq("status", INTERVIEW_STATUS.COMPLETED)
+      .is("deleted_at", null)
       .gte("created_at", sevenDaysAgo.toISOString());
 
     const { data: completedInterviews } = await supabase
       .from("interviews")
       .select("analysis")
       .eq("org_id", orgId)
-      .eq("status", "COMPLETED")
+      .eq("status", INTERVIEW_STATUS.COMPLETED)
+      .is("deleted_at", null)
       .not("analysis", "is", null);
 
     let avgScore = 0;
@@ -116,33 +123,41 @@ export async function GET() {
         job_id,
         jobs!inner (title),
         interviews (
+          id,
           analysis,
           status,
           created_at
         )
       `)
       .eq("org_id", orgId)
+      .is("deleted_at", null)
       .order("created_at", { ascending: false })
       .limit(5);
 
     const twoDaysAgo = new Date();
     twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
 
-    const recentCandidates: RecentCandidate[] = (recentCandidatesData ?? []).map((c: any) => {
-      const latestInterview = c.interviews?.[0];
-      const analysis = latestInterview?.analysis as { overallScore?: number } | null;
-      const score = analysis?.overallScore ?? 0;
-      const isNew = new Date(c.created_at) > twoDaysAgo;
+    const recentCandidates: RecentCandidate[] = (recentCandidatesData ?? [])
+      .map((c: any) => {
+        const sortedInterviews = (c.interviews ?? []).sort(
+          (a: { created_at?: string }, b: { created_at?: string }) =>
+            new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime()
+        );
+        const latestInterview = sortedInterviews[0];
+        const analysis = latestInterview?.analysis as { overallScore?: number } | null;
+        const score = analysis?.overallScore ?? 0;
+        const isNew = new Date(c.created_at) > twoDaysAgo;
 
-      return {
-        id: c.id,
-        name: c.full_name,
-        position: c.jobs?.title ?? "Unknown",
-        score,
-        status: latestInterview?.status ?? "PENDING",
-        isNew,
-      };
-    });
+        return {
+          interviewId: latestInterview?.id ?? null,
+          name: c.full_name,
+          position: c.jobs?.title ?? "Unknown",
+          score,
+          status: latestInterview?.status ?? INTERVIEW_STATUS.PENDING,
+          isNew,
+        };
+      })
+      .filter((c) => c.interviewId !== null);
 
     const { data: topPerformersData } = await supabase
       .from("interviews")
@@ -154,7 +169,8 @@ export async function GET() {
         )
       `)
       .eq("org_id", orgId)
-      .eq("status", "COMPLETED")
+      .eq("status", INTERVIEW_STATUS.COMPLETED)
+      .is("deleted_at", null)
       .not("analysis", "is", null)
       .order("created_at", { ascending: false })
       .limit(50);
@@ -175,13 +191,52 @@ export async function GET() {
     const topPerformers: TopPerformer[] = performersWithScores;
 
     const totalInterviews = totalInterviewsCount ?? 0;
-    const hoursSavedNum = Math.round(totalInterviews * 0.75);
-    const hoursSaved = `${hoursSavedNum}h`;
+
+    // Calculate hours saved and average duration from actual interview data
+    const { data: interviewDurations } = await supabase
+      .from("interviews")
+      .select("created_at, ended_at")
+      .eq("org_id", orgId)
+      .eq("status", INTERVIEW_STATUS.COMPLETED)
+      .is("deleted_at", null)
+      .not("ended_at", "is", null);
+
+    let hoursSaved = "0h";
+    let avgInterviewDuration = "N/A";
+
+    if (interviewDurations && interviewDurations.length > 0) {
+      const durations = interviewDurations
+        .map((i) => {
+          if (!i.created_at || !i.ended_at) return 0;
+          const start = new Date(i.created_at).getTime();
+          const end = new Date(i.ended_at).getTime();
+          return Math.round((end - start) / 60000); // minutes
+        })
+        .filter((d) => d > 0 && d < 120); // Filter out invalid durations (0 or > 2 hours)
+
+      if (durations.length > 0) {
+        // Total minutes saved (sum of all interview durations)
+        const totalMinutes = durations.reduce((a, b) => a + b, 0);
+        const totalHours = totalMinutes / 60;
+        
+        // Format hours saved
+        if (totalHours >= 1) {
+          hoursSaved = `${Math.round(totalHours)}h`;
+        } else {
+          hoursSaved = `${totalMinutes}m`;
+        }
+
+        // Average interview duration
+        const avgMinutes = Math.round(totalMinutes / durations.length);
+        avgInterviewDuration = `${avgMinutes}m`;
+      }
+    }
 
     const stats: DashboardStats = {
       activeJobs: activeJobsCount ?? 0,
       totalInterviews,
       hoursSaved,
+      avgInterviewDuration,
       candidateQuality: avgScore,
       recentCandidates,
       topPerformers,

@@ -1,21 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { getServiceRoleClient, validateRecruiterAccess } from "@/lib/security";
 
 type MediaRequestBody = {
   interviewId?: string;
 };
 
 export async function POST(request: NextRequest) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !supabaseServiceKey) {
-    return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
-      { status: 500 },
-    );
-  }
-
   const body = (await request.json().catch(() => ({}))) as MediaRequestBody;
   const interviewId = (body.interviewId ?? "").trim();
 
@@ -26,9 +16,16 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
-  });
+  const authResult = await validateRecruiterAccess(interviewId);
+
+  if (!authResult.valid) {
+    return NextResponse.json(
+      { error: authResult.error },
+      { status: authResult.status },
+    );
+  }
+
+  const supabase = getServiceRoleClient();
 
   const { data, error } = await supabase
     .from("interviews")
@@ -43,6 +40,7 @@ export async function POST(request: NextRequest) {
     `,
     )
     .eq("id", interviewId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (error) {

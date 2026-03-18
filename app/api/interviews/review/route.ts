@@ -1,27 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import {
+  validateInterviewAccess,
+  getServiceRoleClient,
+} from "@/lib/security";
 
 export async function POST(request: NextRequest) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !supabaseServiceKey) {
-    return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
-      { status: 500 },
-    );
-  }
-
   const body = (await request.json().catch(() => ({}))) as { interviewId?: string };
   const interviewId = body.interviewId?.trim();
 
   if (!interviewId) {
-    return NextResponse.json({ error: "interviewId is required" }, { status: 400 });
+    return NextResponse.json(
+      { error: "interviewId is required" },
+      { status: 400 },
+    );
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
-  });
+  // Validate access - either recruiter or candidate with valid session
+  const authResult = await validateInterviewAccess(interviewId);
+
+  if (!authResult.valid) {
+    return NextResponse.json(
+      { error: authResult.error },
+      { status: authResult.status },
+    );
+  }
+
+  const supabase = getServiceRoleClient();
 
   const { data, error } = await supabase
     .from("interviews")
@@ -45,6 +49,7 @@ export async function POST(request: NextRequest) {
     `,
     )
     .eq("id", interviewId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (error) {
@@ -76,6 +81,14 @@ export async function POST(request: NextRequest) {
       })
     : "Unknown";
 
+  let recordingUrl: string | null = null;
+  if (data.recording_url) {
+    const { data: signedData } = await supabase.storage
+      .from("recordings")
+      .createSignedUrl(data.recording_url, 60 * 60);
+    recordingUrl = signedData?.signedUrl ?? null;
+  }
+
   return NextResponse.json({
     analysis: data.analysis ?? null,
     transcript: data.transcript ?? null,
@@ -88,6 +101,6 @@ export async function POST(request: NextRequest) {
     },
     interviewDate,
     duration,
-    recordingUrl: data.recording_url ?? null,
+    recordingUrl,
   });
 }

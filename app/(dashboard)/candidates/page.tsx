@@ -4,12 +4,18 @@ import {
   ArrowUpDown,
   Briefcase,
   Check,
+  ChevronDown,
   Clock,
   Download,
+  FileSpreadsheet,
   Filter,
   Loader2,
+  Mail,
   Search,
+  Trash2,
+  UserPlus,
   Users,
+  Video,
   X,
   Zap,
 } from "lucide-react";
@@ -17,10 +23,36 @@ import Link from "next/link";
 import * as React from "react";
 import { toast } from "sonner";
 
+import {
+  AddCandidateDialog,
+} from "@/components/candidates/AddCandidateDialog";
+import { BulkUploadModal } from "@/components/candidates/BulkUploadModal";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -38,23 +70,32 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  CANDIDATE_STATUS,
+  CANDIDATE_STATUS_LIST,
+  INTERVIEW_VERDICT_LIST,
+  VERDICT_NOT_EVALUATED,
+  INTERVIEW_VERDICT,
+} from "@/lib/constants";
+import { cn } from "@/lib/utils";
 
 type Candidate = {
   id: string;
   jobId: string;
   name: string;
   email: string;
+  phone: string | null;
   role: string;
   source: string;
   sentiment: string;
   completionRate: number;
   evaluatedAt: string;
-  score: number;
-  verdict: string;
+  score: number | null;
+  verdict: string | null;
   status: string;
-  skills: string[];
-  interviewDuration: string;
+  interviewDuration: string | null;
   interviewId: string | null;
+  hasRecording: boolean;
 };
 
 type Job = {
@@ -66,8 +107,8 @@ type Job = {
 type SortKey = "score" | "date";
 type SortDirection = "asc" | "desc";
 
-const candidateStatuses = ["Screening", "Shortlisted", "Rejected", "Hired"];
-const verdictOptions = ["Highly Recommended", "Recommended", "Maybe", "Not Recommended", "Not Evaluated"];
+const candidateStatuses = CANDIDATE_STATUS_LIST;
+const verdictOptions = ["Awaiting", VERDICT_NOT_EVALUATED, ...INTERVIEW_VERDICT_LIST];
 
 function sentimentVariant(sentiment: string): "default" | "secondary" | "outline" {
   if (sentiment === "Confident") return "default";
@@ -82,20 +123,42 @@ function scoreBadgeClass(score: number) {
   return "border-rose-500/40 bg-rose-500/10 text-rose-700";
 }
 
+function pipelineStatusBadgeClass(status: string): string {
+  switch (status) {
+    case CANDIDATE_STATUS.APPLIED:
+      return "border-muted-foreground/40 bg-muted text-muted-foreground";
+    case CANDIDATE_STATUS.INVITED:
+      return "border-sky-500/40 bg-sky-500/10 text-sky-700";
+    case CANDIDATE_STATUS.IN_PROGRESS:
+      return "border-amber-500/40 bg-amber-500/10 text-amber-700";
+    case CANDIDATE_STATUS.COMPLETED:
+      return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700";
+    case CANDIDATE_STATUS.REJECTED:
+      return "border-rose-500/40 bg-rose-500/10 text-rose-700";
+    default:
+      return "border-muted-foreground/40 bg-muted text-muted-foreground";
+  }
+}
+
 function verdictClass(verdict: string) {
-  if (verdict === "Highly Recommended") {
+  if (verdict === INTERVIEW_VERDICT.HIGHLY_RECOMMENDED) {
     return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700";
   }
-  if (verdict === "Recommended") {
+  if (verdict === INTERVIEW_VERDICT.RECOMMENDED) {
     return "border-sky-500/40 bg-sky-500/10 text-sky-700";
   }
-  if (verdict === "Maybe") {
+  if (verdict === INTERVIEW_VERDICT.MAYBE) {
     return "border-amber-500/40 bg-amber-500/10 text-amber-700";
   }
   return "border-rose-500/40 bg-rose-500/10 text-rose-700";
 }
 
-function VerdictBadge({ verdict }: { verdict: string }) {
+function VerdictBadge({ verdict }: { verdict: string | null }) {
+  if (verdict == null) {
+    return (
+      <span className="text-muted-foreground text-sm">Awaiting</span>
+    );
+  }
   return <Badge className={verdictClass(verdict)}>{verdict}</Badge>;
 }
 
@@ -118,6 +181,14 @@ export default function CandidatesPage() {
     key: "date",
     direction: "desc",
   });
+  const [videoModalOpen, setVideoModalOpen] = React.useState(false);
+  const [videoLoading, setVideoLoading] = React.useState(false);
+  const [videoUrl, setVideoUrl] = React.useState<string | null>(null);
+  const [videoCandidate, setVideoCandidate] = React.useState<Candidate | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+  const [addCandidateOpen, setAddCandidateOpen] = React.useState(false);
+  const [bulkUploadOpen, setBulkUploadOpen] = React.useState(false);
 
   const fetchCandidates = React.useCallback(async () => {
     setIsLoading(true);
@@ -264,6 +335,52 @@ export default function CandidatesPage() {
     }
   }
 
+  async function openVideoModal(candidate: Candidate) {
+    if (!candidate.interviewId) {
+      toast.error("No interview found for this candidate");
+      return;
+    }
+
+    setVideoCandidate(candidate);
+    setVideoModalOpen(true);
+    setVideoLoading(true);
+    setVideoUrl(null);
+
+    try {
+      const response = await fetch("/api/interviews/media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interviewId: candidate.interviewId }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to load video");
+      }
+
+      const data = (await response.json()) as { recordingUrl: string | null };
+
+      if (!data.recordingUrl) {
+        toast.error("Recording not available");
+        setVideoModalOpen(false);
+        return;
+      }
+
+      setVideoUrl(data.recordingUrl);
+    } catch (error) {
+      toast.error("Failed to load recording");
+      console.error(error);
+      setVideoModalOpen(false);
+    } finally {
+      setVideoLoading(false);
+    }
+  }
+
+  function closeVideoModal() {
+    setVideoModalOpen(false);
+    setVideoUrl(null);
+    setVideoCandidate(null);
+  }
+
   function exportSelectedToCsv() {
     const selectedSet = new Set(selectedIds);
     const exportRows = candidates.filter((candidate) => selectedSet.has(candidate.id));
@@ -272,7 +389,9 @@ export default function CandidatesPage() {
     const header = [
       "Name",
       "Email",
+      "Phone",
       "Role",
+      "Source",
       "Score",
       "Verdict",
       "Status",
@@ -286,11 +405,13 @@ export default function CandidatesPage() {
         [
           csvCell(candidate.name),
           csvCell(candidate.email),
+          csvCell(candidate.phone ?? "—"),
           csvCell(candidate.role),
-          csvCell(candidate.score),
-          csvCell(candidate.verdict),
+          csvCell(candidate.source),
+          csvCell(candidate.score ?? "—"),
+          csvCell(candidate.verdict ?? "Awaiting"),
           csvCell(candidate.status),
-          csvCell(candidate.interviewDuration),
+          csvCell(candidate.interviewDuration ?? "—"),
           csvCell(candidate.evaluatedAt),
         ].join(",")
       ),
@@ -305,6 +426,36 @@ export default function CandidatesPage() {
     URL.revokeObjectURL(url);
 
     toast.success(`Exported ${exportRows.length} candidates`);
+  }
+
+  async function deleteSelectedCandidates() {
+    if (selectedIds.length === 0) return;
+
+    setIsDeleting(true);
+
+    try {
+      const response = await fetch("/api/candidates", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidateIds: selectedIds }),
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to delete candidates");
+      }
+
+      const selectedSet = new Set(selectedIds);
+      setCandidates((prev) => prev.filter((candidate) => !selectedSet.has(candidate.id)));
+
+      toast.success(`${selectedIds.length} candidate${selectedIds.length > 1 ? "s" : ""} deleted`);
+      setSelectedIds([]);
+      setDeleteDialogOpen(false);
+    } catch (error) {
+      toast.error("Failed to delete candidates");
+      console.error(error);
+    } finally {
+      setIsDeleting(false);
+    }
   }
 
   return (
@@ -395,8 +546,27 @@ export default function CandidatesPage() {
         </div>
 
         <Card className="transition-colors hover:border-primary/50">
-          <CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-base">Candidate Pipeline</CardTitle>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm">
+                  <UserPlus className="mr-2 h-4 w-4" />
+                  Add Candidate
+                  <ChevronDown className="ml-2 h-4 w-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem onClick={() => setAddCandidateOpen(true)}>
+                  <UserPlus className="mr-2 h-4 w-4" />
+                  Manual Entry
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setBulkUploadOpen(true)}>
+                  <FileSpreadsheet className="mr-2 h-4 w-4" />
+                  Bulk Upload (CSV/Excel)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </CardHeader>
           <CardContent>
             {selectedIds.length > 0 ? (
@@ -406,16 +576,16 @@ export default function CandidatesPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void updateSelectedStatus("Shortlisted")}
+                    onClick={() => void updateSelectedStatus(CANDIDATE_STATUS.INVITED)}
                     disabled={isUpdating}
                   >
-                    {isUpdating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                    Move to Shortlist
+                    {isUpdating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                    Mark as Invited
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void updateSelectedStatus("Rejected")}
+                    onClick={() => void updateSelectedStatus(CANDIDATE_STATUS.REJECTED)}
                     disabled={isUpdating}
                   >
                     <X className="h-4 w-4" />
@@ -424,6 +594,16 @@ export default function CandidatesPage() {
                   <Button variant="outline" size="sm" onClick={exportSelectedToCsv}>
                     <Download className="h-4 w-4" />
                     Export to CSV
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDeleteDialogOpen(true)}
+                    disabled={isDeleting}
+                    className="text-destructive hover:text-destructive"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete Selected
                   </Button>
                 </div>
               </div>
@@ -448,7 +628,9 @@ export default function CandidatesPage() {
                         />
                       </TableHead>
                       <TableHead>Candidate Info</TableHead>
+                      <TableHead>Phone</TableHead>
                       <TableHead>Role</TableHead>
+                      <TableHead>Source</TableHead>
                       <TableHead>
                         <Button
                           variant="ghost"
@@ -471,17 +653,18 @@ export default function CandidatesPage() {
                           className="-ml-2 h-8 px-2"
                           onClick={() => handleSort("date")}
                         >
-                          Date
+                          Added
                           <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
                         </Button>
                       </TableHead>
+                      <TableHead>Recording</TableHead>
                       <TableHead className="text-right">Report</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {candidates.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
+                        <TableCell colSpan={12} className="py-10 text-center text-muted-foreground">
                           {searchQuery || jobIdFilter !== "all" || statusFilter !== "all" || verdictFilter !== "all"
                             ? "No candidates match your filters."
                             : "No candidates yet. Share your job links to start receiving applications."}
@@ -509,30 +692,35 @@ export default function CandidatesPage() {
                               <div>
                                 <p className="text-sm font-medium">{candidate.name}</p>
                                 <p className="text-xs text-muted-foreground">{candidate.email}</p>
-                                <div className="mt-1">
-                                  <Badge variant="outline" className="text-[10px]">
-                                    {candidate.source}
-                                  </Badge>
-                                </div>
                               </div>
                             </div>
+                          </TableCell>
+                          <TableCell>
+                            <span className="text-muted-foreground text-sm">
+                              {candidate.phone || "—"}
+                            </span>
                           </TableCell>
                           <TableCell>
                             <p className="text-sm font-medium">{candidate.role}</p>
                           </TableCell>
                           <TableCell>
+                            <span className="text-muted-foreground text-sm">{candidate.source}</span>
+                          </TableCell>
+                          <TableCell>
                             <div className="flex items-center gap-1.5">
-                              {candidate.score > 0 ? (
+                              {candidate.score != null ? (
                                 <Badge className={scoreBadgeClass(candidate.score)}>
                                   <Zap className="h-3.5 w-3.5" />
                                   {candidate.score}
                                 </Badge>
                               ) : (
-                                <Badge variant="outline">N/A</Badge>
+                                <span className="text-muted-foreground text-sm">—</span>
                               )}
-                              <Badge variant={sentimentVariant(candidate.sentiment)}>
-                                {candidate.sentiment}
-                              </Badge>
+                              {candidate.status === CANDIDATE_STATUS.COMPLETED && (
+                                <Badge variant={sentimentVariant(candidate.sentiment)}>
+                                  {candidate.sentiment}
+                                </Badge>
+                              )}
                             </div>
                           </TableCell>
                           <TableCell>
@@ -544,8 +732,10 @@ export default function CandidatesPage() {
                               onValueChange={(value) => void updateStatus(candidate.id, value)}
                               disabled={isUpdating}
                             >
-                              <SelectTrigger className="w-[150px]">
-                                <SelectValue placeholder="Set status" />
+                              <SelectTrigger
+                                className={cn("w-[140px] border", pipelineStatusBadgeClass(candidate.status))}
+                              >
+                                <SelectValue placeholder="Status" />
                               </SelectTrigger>
                               <SelectContent>
                                 {candidateStatuses.map((status) => (
@@ -557,23 +747,41 @@ export default function CandidatesPage() {
                             </Select>
                           </TableCell>
                           <TableCell>
-                            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                              <Clock className="h-3.5 w-3.5" />
-                              {candidate.interviewDuration}
-                            </span>
+                            {candidate.interviewDuration != null ? (
+                              <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                                <Clock className="h-3.5 w-3.5" />
+                                {candidate.interviewDuration}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground text-sm">—</span>
+                            )}
                           </TableCell>
                           <TableCell className="text-muted-foreground">{candidate.evaluatedAt}</TableCell>
+                          <TableCell>
+                            {candidate.status === CANDIDATE_STATUS.COMPLETED ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!candidate.hasRecording || !candidate.interviewId}
+                                onClick={() => void openVideoModal(candidate)}
+                              >
+                                <Video className="h-4 w-4" />
+                                {candidate.hasRecording ? "Watch" : "N/A"}
+                              </Button>
+                            ) : (
+                              <span className="text-muted-foreground text-sm">—</span>
+                            )}
+                          </TableCell>
                           <TableCell className="text-right">
-                            <Button
-                              asChild
-                              variant="outline"
-                              size="sm"
-                              disabled={!candidate.interviewId}
-                            >
-                              <Link href={`/review/${candidate.interviewId ?? candidate.id}`}>
-                                Open Report
-                              </Link>
-                            </Button>
+                            {candidate.interviewId ? (
+                              <Button asChild variant="outline" size="sm">
+                                <Link href={`/review/${candidate.interviewId}`}>
+                                  Open Report
+                                </Link>
+                              </Button>
+                            ) : (
+                              <span className="text-muted-foreground text-sm">—</span>
+                            )}
                           </TableCell>
                         </TableRow>
                       ))
@@ -585,6 +793,109 @@ export default function CandidatesPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Dialog open={videoModalOpen} onOpenChange={(open) => !open && closeVideoModal()}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Video className="h-5 w-5 text-primary" />
+              Interview Recording
+              {videoCandidate && (
+                <span className="text-muted-foreground font-normal">
+                  — {videoCandidate.name}
+                </span>
+              )}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="mt-4">
+            {videoLoading ? (
+              <div className="flex aspect-video items-center justify-center rounded-lg border border-border bg-muted/30">
+                <div className="flex flex-col items-center gap-3">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                  <p className="text-sm text-muted-foreground">Loading recording...</p>
+                </div>
+              </div>
+            ) : videoUrl ? (
+              <video
+                controls
+                autoPlay
+                src={videoUrl}
+                className="aspect-video w-full rounded-lg border border-border bg-black"
+              />
+            ) : (
+              <div className="flex aspect-video items-center justify-center rounded-lg border border-border bg-muted/30">
+                <p className="text-sm text-muted-foreground">Recording not available</p>
+              </div>
+            )}
+          </div>
+          {videoCandidate && (
+            <div className="mt-4 flex items-center justify-between rounded-lg border border-border/80 bg-muted/20 p-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-muted text-xs font-semibold">
+                  {videoCandidate.name
+                    .split(" ")
+                    .slice(0, 2)
+                    .map((chunk) => chunk[0])
+                    .join("")}
+                </div>
+                <div>
+                  <p className="text-sm font-medium">{videoCandidate.name}</p>
+                  <p className="text-xs text-muted-foreground">{videoCandidate.role}</p>
+                </div>
+              </div>
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/review/${videoCandidate.interviewId}`}>
+                  View Full Report
+                </Link>
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <AddCandidateDialog
+        open={addCandidateOpen}
+        onOpenChange={setAddCandidateOpen}
+        jobs={jobs}
+        onSuccess={fetchCandidates}
+      />
+      <BulkUploadModal
+        open={bulkUploadOpen}
+        onOpenChange={setBulkUploadOpen}
+        liveJobs={jobs}
+        onSuccess={() => void fetchCandidates()}
+      />
+      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Candidates</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete {selectedIds.length} candidate{selectedIds.length > 1 ? "s" : ""}? 
+              This action cannot be undone and will also remove all associated interviews and recordings.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={deleteSelectedCandidates}
+              disabled={isDeleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-4 w-4" />
+                  Delete
+                </>
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 }

@@ -2,6 +2,7 @@
 
 import {
   AlertTriangle,
+  ArrowLeft,
   Award,
   CheckCircle2,
   Clock,
@@ -12,13 +13,14 @@ import {
   Share2,
 } from "lucide-react";
 import * as React from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { INTERVIEW_VERDICT, type InterviewVerdictValue } from "@/lib/constants";
 
 type SkillScore = {
   skill: string;
@@ -39,7 +41,7 @@ type TranscriptEntry = {
 
 type Analysis = {
   overallScore: number;
-  verdict: "Highly Recommended" | "Recommended" | "Maybe" | "Not Recommended";
+  verdict: InterviewVerdictValue;
   summary: string;
   skillScores: SkillScore[];
   sentimentMetrics: {
@@ -76,11 +78,11 @@ function scoreRingColor(score: number) {
 
 function verdictBadgeClass(verdict: string) {
   switch (verdict) {
-    case "Highly Recommended":
+    case INTERVIEW_VERDICT.HIGHLY_RECOMMENDED:
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700";
-    case "Recommended":
+    case INTERVIEW_VERDICT.RECOMMENDED:
       return "border-sky-500/30 bg-sky-500/10 text-sky-700";
-    case "Maybe":
+    case INTERVIEW_VERDICT.MAYBE:
       return "border-amber-500/30 bg-amber-500/10 text-amber-700";
     default:
       return "border-rose-500/30 bg-rose-500/10 text-rose-700";
@@ -157,7 +159,9 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
 }
 
 export default function ReviewPage() {
-  const { id } = useParams<{ id: string }>();
+  const params = useParams<{ id: string }>();
+  const interviewId = params.id;
+  const router = useRouter();
   const [interviewData, setInterviewData] = React.useState<InterviewData | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [isAnalyzing, setIsAnalyzing] = React.useState(false);
@@ -172,7 +176,7 @@ export default function ReviewPage() {
       const response = await fetch("/api/interviews/review", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ interviewId: id }),
+        body: JSON.stringify({ interviewId }),
       });
 
       if (!response.ok) {
@@ -191,7 +195,7 @@ export default function ReviewPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [id]);
+  }, [interviewId]);
 
   const triggerAnalysis = React.useCallback(async () => {
     setIsAnalyzing(true);
@@ -208,7 +212,7 @@ export default function ReviewPage() {
       const response = await fetch("/api/interviews/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ interviewId: id }),
+        body: JSON.stringify({ interviewId }),
       });
 
       clearInterval(progressInterval);
@@ -233,7 +237,7 @@ export default function ReviewPage() {
       setIsAnalyzing(false);
       setAnalysisProgress(0);
     }
-  }, [id]);
+  }, [interviewId]);
 
   React.useEffect(() => {
     void fetchInterviewData();
@@ -316,11 +320,22 @@ export default function ReviewPage() {
     <main className="min-h-screen w-full bg-muted/20 px-4 py-8 md:px-8">
       <div className="mx-auto w-full max-w-6xl space-y-6 rounded-xl border border-border/70 bg-background p-5 shadow-sm md:p-8">
         <header className="flex flex-col gap-3 border-b border-border/70 pb-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">AI Interview Scorecard</h1>
-            <p className="text-sm text-muted-foreground">
-              Formal interview report for hiring team review.
-            </p>
+          <div className="flex items-center gap-4">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => router.back()}
+              className="shrink-0"
+            >
+              <ArrowLeft className="h-5 w-5" />
+              <span className="sr-only">Go back</span>
+            </Button>
+            <div>
+              <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">AI Interview Scorecard</h1>
+              <p className="text-sm text-muted-foreground">
+                Formal interview report for hiring team review.
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={handlePrint}>

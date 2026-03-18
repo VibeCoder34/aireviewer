@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { checkRateLimit, getClientIP } from "@/lib/security";
 
 type GatewayInitBody = {
   magicToken?: string;
@@ -11,8 +12,23 @@ export async function POST(request: NextRequest) {
 
   if (!supabaseUrl || !supabaseServiceKey) {
     return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
+      { error: "Server configuration error" },
       { status: 500 },
+    );
+  }
+
+  // Rate limiting: 10 gateway-init attempts per minute per IP
+  const clientIP = getClientIP(request);
+  const rateLimitKey = `gateway-init:${clientIP}`;
+  const rateLimitResult = checkRateLimit(rateLimitKey, 10, 60 * 1000); // 1 minute
+
+  if (!rateLimitResult.allowed) {
+    return NextResponse.json(
+      { error: rateLimitResult.error },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimitResult.retryAfter) },
+      },
     );
   }
 
@@ -34,6 +50,7 @@ export async function POST(request: NextRequest) {
     .from("jobs")
     .select("id, title, status")
     .eq("magic_link_token", magicToken)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (error) {
@@ -47,9 +64,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Some projects use 'Live' instead of 'ACTIVE' in the enum.
-  const isActive =
-    data.status === "ACTIVE" || data.status === "Live";
+  // Check if job status is active (using 'Live' as the canonical value)
+  const isActive = data.status === "Live";
 
   if (!isActive) {
     return NextResponse.json(

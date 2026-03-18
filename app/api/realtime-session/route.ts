@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import {
+  validateInterviewAccess,
+  getServiceRoleClient,
+  checkRateLimit,
+  getClientIP,
+  getSessionTokenFromCookies,
+  verifySessionToken,
+} from "@/lib/security";
 
 type SessionRequestBody = {
   interviewId?: string;
@@ -8,16 +15,10 @@ type SessionRequestBody = {
 
 export async function POST(request: NextRequest) {
   const openaiApiKey = process.env.OPENAI_API_KEY;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!openaiApiKey) {
-    return NextResponse.json({ error: "OPENAI_API_KEY is not configured" }, { status: 500 });
-  }
-
-  if (!supabaseUrl || !supabaseServiceKey) {
     return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
+      { error: "Server configuration error" },
       { status: 500 },
     );
   }
@@ -32,9 +33,37 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
-  });
+  const effectiveInterviewId = interviewId ?? "";
+
+  // Rate limiting: 1 realtime session per minute per interview
+  // This prevents abuse of the expensive OpenAI Realtime API
+  const clientIP = getClientIP(request);
+  const rateLimitKey = `realtime:${effectiveInterviewId || candidateId}:${clientIP}`;
+  const rateLimitResult = checkRateLimit(rateLimitKey, 1, 60 * 1000); // 1 per minute
+
+  if (!rateLimitResult.allowed) {
+    return NextResponse.json(
+      { error: rateLimitResult.error },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimitResult.retryAfter) },
+      },
+    );
+  }
+
+  // Validate access - either recruiter or candidate with valid session
+  if (effectiveInterviewId) {
+    const authResult = await validateInterviewAccess(effectiveInterviewId);
+
+    if (!authResult.valid) {
+      return NextResponse.json(
+        { error: authResult.error },
+        { status: authResult.status },
+      );
+    }
+  }
+
+  const supabase = getServiceRoleClient();
 
   type Row = {
     candidate_id: string;
@@ -48,6 +77,7 @@ export async function POST(request: NextRequest) {
   };
 
   let profileRow: Row | null = null;
+  let companyDescription = "";
 
   if (interviewId) {
     const { data, error } = await supabase
@@ -66,10 +96,14 @@ export async function POST(request: NextRequest) {
             persona,
             must_ask_questions
           )
+        ),
+        organizations (
+          settings
         )
       `,
       )
       .eq("id", interviewId)
+      .is("deleted_at", null)
       .maybeSingle();
 
     if (error) {
@@ -93,7 +127,34 @@ export async function POST(request: NextRequest) {
       persona: job?.persona ?? null,
       must_ask_questions: job?.must_ask_questions ?? null,
     };
+    const orgRaw = (data as { organizations?: { settings?: { branding?: { description?: string } } } | { settings?: { branding?: { description?: string } } }[] | null }).organizations;
+    const org = orgRaw && Array.isArray(orgRaw) ? orgRaw[0] : orgRaw;
+    companyDescription = org?.settings?.branding?.description ?? "";
   } else if (candidateId) {
+    const sessionToken = await getSessionTokenFromCookies();
+
+    if (!sessionToken) {
+      return NextResponse.json(
+        { error: "Candidate session token is required" },
+        { status: 401 },
+      );
+    }
+
+    const tokenResult = verifySessionToken(sessionToken);
+
+    if (!tokenResult.valid) {
+      return NextResponse.json(
+        { error: tokenResult.error },
+        { status: 401 },
+      );
+    }
+
+    if (tokenResult.payload.candidateId !== candidateId) {
+      return NextResponse.json(
+        { error: "Session does not match requested candidate" },
+        { status: 403 },
+      );
+    }
     const { data, error } = await supabase
       .from("candidates")
       .select(
@@ -107,11 +168,15 @@ export async function POST(request: NextRequest) {
           description,
           ai_instructions,
           persona,
-          must_ask_questions
+          must_ask_questions,
+          organizations (
+            settings
+          )
         )
       `,
       )
       .eq("id", candidateId)
+      .is("deleted_at", null)
       .maybeSingle();
 
     if (error) {
@@ -134,6 +199,9 @@ export async function POST(request: NextRequest) {
       persona: job?.persona ?? null,
       must_ask_questions: job?.must_ask_questions ?? null,
     };
+    const jobOrgRaw = (job as { organizations?: { settings?: { branding?: { description?: string } } } | { settings?: { branding?: { description?: string } } }[] | null }).organizations;
+    const jobOrg = jobOrgRaw && Array.isArray(jobOrgRaw) ? jobOrgRaw[0] : jobOrgRaw;
+    companyDescription = jobOrg?.settings?.branding?.description ?? "";
   }
 
   if (!profileRow) {
@@ -168,6 +236,12 @@ You MUST speak ONLY in English throughout this entire interview. Regardless of a
 
     `You are an experienced HR professional conducting a job interview in English. ${toneInstruction}`,
     
+    companyDescription.trim()
+      ? `## COMPANY / ORGANIZATION
+Use this context about the company when relevant (e.g. to tailor questions or closing remarks). Do not recite it verbatim unless asked.
+\n${companyDescription.trim()}`
+      : "",
+
     `## CANDIDATE INFORMATION
 - Name: ${candidateName}
 - Position: ${jobTitle}`,

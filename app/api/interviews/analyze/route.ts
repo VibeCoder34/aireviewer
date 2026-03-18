@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import {
+  validateRecruiterAccess,
+  getServiceRoleClient,
+} from "@/lib/security";
+import { INTERVIEW_VERDICT } from "@/lib/constants";
 
 type TranscriptEntry = {
   role: "assistant" | "candidate";
@@ -20,7 +24,7 @@ type TranscriptAnalysisItem = {
 
 type AnalysisResult = {
   overallScore: number;
-  verdict: "Highly Recommended" | "Recommended" | "Maybe" | "Not Recommended";
+  verdict: (typeof INTERVIEW_VERDICT)[keyof typeof INTERVIEW_VERDICT];
   summary: string;
   skillScores: SkillScore[];
   sentimentMetrics: {
@@ -35,16 +39,10 @@ type AnalysisResult = {
 
 export async function POST(request: NextRequest) {
   const openaiApiKey = process.env.OPENAI_API_KEY;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   if (!openaiApiKey) {
-    return NextResponse.json({ error: "OPENAI_API_KEY is not configured" }, { status: 500 });
-  }
-
-  if (!supabaseUrl || !supabaseServiceKey) {
     return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
+      { error: "Server configuration error" },
       { status: 500 },
     );
   }
@@ -53,12 +51,23 @@ export async function POST(request: NextRequest) {
   const interviewId = body.interviewId?.trim();
 
   if (!interviewId) {
-    return NextResponse.json({ error: "interviewId is required" }, { status: 400 });
+    return NextResponse.json(
+      { error: "interviewId is required" },
+      { status: 400 },
+    );
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceKey, {
-    auth: { persistSession: false },
-  });
+  // Only recruiters can trigger analysis
+  const authResult = await validateRecruiterAccess(interviewId);
+
+  if (!authResult.valid) {
+    return NextResponse.json(
+      { error: authResult.error },
+      { status: authResult.status },
+    );
+  }
+
+  const supabase = getServiceRoleClient();
 
   const { data: interviewData, error: interviewError } = await supabase
     .from("interviews")
@@ -83,6 +92,7 @@ export async function POST(request: NextRequest) {
     `,
     )
     .eq("id", interviewId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (interviewError) {
@@ -295,12 +305,12 @@ Return ONLY the JSON object, no additional text or markdown formatting.`;
       skill.score = Math.max(0, Math.min(100, Math.round(skill.score)));
     }
 
-    const validVerdicts = ["Highly Recommended", "Recommended", "Maybe", "Not Recommended"];
+    const validVerdicts = Object.values(INTERVIEW_VERDICT);
     if (!validVerdicts.includes(analysis.verdict)) {
-      if (analysis.overallScore >= 85) analysis.verdict = "Highly Recommended";
-      else if (analysis.overallScore >= 70) analysis.verdict = "Recommended";
-      else if (analysis.overallScore >= 55) analysis.verdict = "Maybe";
-      else analysis.verdict = "Not Recommended";
+      if (analysis.overallScore >= 85) analysis.verdict = INTERVIEW_VERDICT.HIGHLY_RECOMMENDED;
+      else if (analysis.overallScore >= 70) analysis.verdict = INTERVIEW_VERDICT.RECOMMENDED;
+      else if (analysis.overallScore >= 55) analysis.verdict = INTERVIEW_VERDICT.MAYBE;
+      else analysis.verdict = INTERVIEW_VERDICT.NOT_RECOMMENDED;
     }
 
     const { error: updateError } = await supabase
@@ -308,8 +318,10 @@ Return ONLY the JSON object, no additional text or markdown formatting.`;
       .update({
         analysis,
         analyzed_at: new Date().toISOString(),
+        status: "COMPLETED",
       })
-      .eq("id", interviewId);
+      .eq("id", interviewId)
+      .is("deleted_at", null);
 
     if (updateError) {
       console.error("[Analyze] Failed to save analysis:", updateError);
@@ -317,6 +329,18 @@ Return ONLY the JSON object, no additional text or markdown formatting.`;
         { error: "Failed to save analysis to database" },
         { status: 500 },
       );
+    }
+
+    const candidateId = (interviewData as { candidate_id?: string })?.candidate_id;
+    if (candidateId) {
+      await supabase
+        .from("candidates")
+        .update({
+          latest_verdict: analysis.verdict,
+          latest_overall_score: analysis.overallScore,
+        })
+        .eq("id", candidateId)
+        .is("deleted_at", null);
     }
 
     return NextResponse.json({

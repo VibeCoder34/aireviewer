@@ -12,6 +12,7 @@ import {
   Plus,
   Search,
   Settings,
+  Trash2,
   TrendingUp,
   Users,
   X,
@@ -19,10 +20,21 @@ import {
 import * as React from "react";
 import { toast } from "sonner";
 
-import { createJob, updateJobStatus, updateJob } from "./actions";
+import { createJob, updateJobStatus, updateJob, deleteJob } from "./actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -98,6 +110,8 @@ export type JobsClientJob = {
   status: "Live" | "Draft" | "Archived";
   seniorityFocus: SeniorityFocus;
   persona: Persona;
+  skills: string[];
+  mustAskQuestions: string[];
   metrics: {
     views: number;
     started: number;
@@ -227,6 +241,10 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
                   title: title.trim(),
                   description: description.trim(),
                   department: jobDepartment,
+                  seniorityFocus,
+                  persona,
+                  skills,
+                  mustAskQuestions: mustAskQuestions.map((q) => q.trim()).filter(Boolean),
                 }
               : job,
           ),
@@ -234,16 +252,18 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
 
         toast.success("Job updated successfully.");
       } else {
-        await createJob({
+        const newJob = await createJob({
           title: title.trim(),
           description: description.trim(),
           department: jobDepartment,
-          status: "Draft",
+          status: "Live",
           seniorityFocus,
           persona,
           skills,
           mustAskQuestions: mustAskQuestions.map((question) => question.trim()).filter(Boolean),
         });
+
+        setJobs((prev) => [newJob, ...prev]);
         toast.success("New job created successfully.");
       }
 
@@ -290,8 +310,26 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
     setTitle(job.title);
     setJobDepartment(job.department);
     setDescription(job.description);
-    // persona/seniority/skills/questions are not yet persisted in DB; keep current form state.
+    setSeniorityFocus(job.seniorityFocus);
+    setPersona(job.persona);
+    setSkills(job.skills ?? []);
+    setMustAskQuestions(job.mustAskQuestions?.length ? job.mustAskQuestions : [""]);
     setIsCreateDialogOpen(true);
+  }
+
+  async function handleDeleteJob(jobId: string) {
+    setIsLoading(true);
+
+    try {
+      await deleteJob(jobId);
+      setJobs((prev) => prev.filter((job) => job.id !== jobId));
+      toast.success("Job deleted successfully.");
+    } catch (error) {
+      console.error(error);
+      toast.error("Failed to delete job. Please try again.");
+    } finally {
+      setIsLoading(false);
+    }
   }
 
   return (
@@ -643,7 +681,7 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
                         <Copy className="h-4 w-4" />
                         Copy Magic Link
                       </Button>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <Button variant="outline" size="sm" onClick={() => viewCandidates(job.id)}>
                           <Users className="h-4 w-4" />
                           Candidates
@@ -652,6 +690,31 @@ export function JobsClient({ initialJobs }: JobsClientProps) {
                           <Pencil className="h-4 w-4" />
                           Edit
                         </Button>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button variant="outline" size="sm" className="text-destructive hover:text-destructive">
+                              <Trash2 className="h-4 w-4" />
+                              Delete
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Delete Job</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                Are you sure you want to delete &quot;{job.title}&quot;? This action cannot be undone and will also remove all associated candidates and interviews.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Cancel</AlertDialogCancel>
+                              <AlertDialogAction
+                                onClick={() => handleDeleteJob(job.id)}
+                                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                              >
+                                Delete
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
                       </div>
                     </div>
 

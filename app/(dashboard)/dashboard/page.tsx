@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/table";
 
 type RecentCandidate = {
-  id: string;
+  interviewId: string | null;
   name: string;
   position: string;
   score: number;
@@ -36,6 +36,7 @@ type DashboardStats = {
   activeJobs: number;
   totalInterviews: number;
   hoursSaved: string;
+  avgInterviewDuration: string;
   candidateQuality: number;
   recentCandidates: RecentCandidate[];
   topPerformers: TopPerformer[];
@@ -96,9 +97,6 @@ export default function DashboardPage() {
     void fetchStats();
   }, []);
 
-  const estimatedROI = stats
-    ? `$${Math.round(parseInt(stats.hoursSaved) * 60).toLocaleString()}`
-    : "$0";
 
   return (
     <main className="w-full bg-background px-4 py-6 md:px-8 lg:px-10">
@@ -179,7 +177,7 @@ export default function DashboardPage() {
                 </CardHeader>
                 <CardContent>
                   <p className="text-3xl font-semibold tracking-tight">{stats.hoursSaved}</p>
-                  <p className="text-sm text-muted-foreground">Estimated ROI: {estimatedROI}</p>
+                  <p className="text-sm text-muted-foreground">Avg. interview: {stats.avgInterviewDuration}</p>
                 </CardContent>
               </Card>
 
@@ -222,7 +220,7 @@ export default function DashboardPage() {
                       </TableHeader>
                       <TableBody>
                         {stats.recentCandidates.map((candidate) => (
-                          <TableRow key={candidate.id}>
+                          <TableRow key={candidate.interviewId ?? candidate.name}>
                             <TableCell>
                               <div className="flex items-center gap-2">
                                 <span className="font-medium">{candidate.name}</span>
@@ -241,7 +239,7 @@ export default function DashboardPage() {
                             </TableCell>
                             <TableCell className="text-right">
                               <Button size="sm" variant="outline" asChild>
-                                <Link href={`/review/${candidate.id}`}>Quick View</Link>
+                                <Link href={`/review/${candidate.interviewId ?? ""}`}>Open Report</Link>
                               </Button>
                             </TableCell>
                           </TableRow>

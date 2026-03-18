@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { INTERVIEW_STATUS } from "@/lib/constants";
 
 const STALE_THRESHOLD_HOURS = 1;
 
@@ -34,7 +35,8 @@ export async function GET(request: NextRequest) {
   const { data: staleInterviews, error: selectError } = await supabase
     .from("interviews")
     .select("id")
-    .eq("status", "IN_PROGRESS")
+    .eq("status", INTERVIEW_STATUS.IN_PROGRESS)
+    .is("deleted_at", null)
     .lt("created_at", cutoffTime.toISOString());
 
   if (selectError) {
@@ -56,10 +58,11 @@ export async function GET(request: NextRequest) {
   const { error: updateError } = await supabase
     .from("interviews")
     .update({
-      status: "COMPLETED",
+      status: INTERVIEW_STATUS.EXPIRED,
       ended_at: new Date().toISOString(),
     })
-    .in("id", staleIds);
+    .in("id", staleIds)
+    .is("deleted_at", null);
 
   if (updateError) {
     return NextResponse.json(

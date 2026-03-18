@@ -47,13 +47,13 @@ export type CandidateSentiment = "Confident" | "Hesitant" | "Highly Technical";
 
 export type CandidateSource = "Magic Link" | "Manual";
 
-export type CandidateVerdict =
-  | "Highly Recommended"
-  | "Recommended"
-  | "Maybe"
-  | "Not Recommended";
+import type { CandidateStatusValue, InterviewVerdictValue } from "@/lib/constants";
 
-export type CandidateStatus = "Screening" | "Shortlisted" | "Rejected" | "Hired";
+/** @see CANDIDATE_STATUS in @/lib/constants */
+export type CandidateVerdict = InterviewVerdictValue;
+
+/** @see CANDIDATE_STATUS in @/lib/constants */
+export type CandidateStatus = CandidateStatusValue;
 
 export type Candidate = {
   id: string;

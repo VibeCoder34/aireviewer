@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClientServer } from "@/lib/supabase/server";
+import { CANDIDATE_STATUS, INTERVIEW_STATUS } from "@/lib/constants";
 
 type CandidateFilters = {
   jobId?: string;
@@ -9,6 +10,16 @@ type CandidateFilters = {
   sortBy?: "score" | "date";
   sortDir?: "asc" | "desc";
 };
+
+function formatEvaluatedAt(referenceDate: Date): string {
+  const now = new Date();
+  const diffMs = now.getTime() - referenceDate.getTime();
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays > 0) return `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
+  if (diffHours > 0) return `${diffHours} hour${diffHours > 1 ? "s" : ""} ago`;
+  return "Just now";
+}
 
 export async function GET(request: NextRequest) {
   const supabase = await createClientServer();
@@ -50,11 +61,14 @@ export async function GET(request: NextRequest) {
         id,
         full_name,
         email,
+        phone,
         status,
         sentiment,
         source,
         created_at,
         job_id,
+        latest_verdict,
+        latest_overall_score,
         jobs!inner (
           id,
           title
@@ -64,25 +78,42 @@ export async function GET(request: NextRequest) {
           status,
           analysis,
           created_at,
-          ended_at
+          ended_at,
+          recording_url
         )
       `)
-      .eq("org_id", orgId);
+      .eq("org_id", orgId)
+      .is("deleted_at", null);
 
     if (filters.jobId && filters.jobId !== "all") {
       query = query.eq("job_id", filters.jobId);
     }
 
-    // Note: status filtering is done after mapping to UI format (post-processing)
-    // because DB stores enum values (PENDING, COMPLETED, etc.) but UI uses 
-    // human-readable values (Screening, Shortlisted, etc.)
+    if (filters.status && filters.status !== "all") {
+      query = query.eq("status", filters.status);
+    }
+
+    if (filters.verdict && filters.verdict !== "all") {
+      if (filters.verdict === "Awaiting") {
+        query = query.is("latest_verdict", null);
+      } else {
+        query = query.eq("latest_verdict", filters.verdict);
+      }
+    }
 
     if (filters.search) {
       const searchTerm = `%${filters.search}%`;
       query = query.or(`full_name.ilike.${searchTerm},email.ilike.${searchTerm}`);
     }
 
-    query = query.order("created_at", { ascending: filters.sortDir === "asc" });
+    const ascending = filters.sortDir === "asc";
+    if (filters.sortBy === "score") {
+      query = query
+        .order("latest_overall_score", { ascending, nullsFirst: false })
+        .order("created_at", { ascending: false });
+    } else {
+      query = query.order("created_at", { ascending });
+    }
 
     const { data: candidatesData, error } = await query;
 
@@ -92,19 +123,17 @@ export async function GET(request: NextRequest) {
     }
 
     const candidates = (candidatesData ?? []).map((c: any) => {
-      const latestInterview = c.interviews?.sort(
-        (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-      )[0];
+      const latestInterview = (c.interviews && Array.isArray(c.interviews))
+        ? [...c.interviews].sort(
+            (a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          )[0]
+        : null;
 
-      const analysis = latestInterview?.analysis as {
-        overallScore?: number;
-        verdict?: string;
-      } | null;
+      const status = mapCandidateStatus(c.status);
+      const score = c.latest_overall_score ?? null;
+      const verdict = c.latest_verdict ?? null;
 
-      const score = analysis?.overallScore ?? 0;
-      const verdict = analysis?.verdict ?? "Not Evaluated";
-
-      let interviewDuration = "N/A";
+      let interviewDuration: string | null = null;
       if (latestInterview?.created_at && latestInterview?.ended_at) {
         const start = new Date(latestInterview.created_at);
         const end = new Date(latestInterview.ended_at);
@@ -112,51 +141,32 @@ export async function GET(request: NextRequest) {
         interviewDuration = `${diffMins} min`;
       }
 
-      const now = new Date();
-      const createdAt = new Date(c.created_at);
-      const diffMs = now.getTime() - createdAt.getTime();
-      const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-      const diffDays = Math.floor(diffHours / 24);
-
-      let evaluatedAt = "Just now";
-      if (diffDays > 0) {
-        evaluatedAt = `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
-      } else if (diffHours > 0) {
-        evaluatedAt = `${diffHours} hour${diffHours > 1 ? "s" : ""} ago`;
-      }
+      const evaluatedAtReference = latestInterview?.created_at
+        ? new Date(latestInterview.created_at)
+        : new Date(c.created_at);
+      const evaluatedAt = formatEvaluatedAt(evaluatedAtReference);
 
       return {
         id: c.id,
         jobId: c.job_id,
         name: c.full_name,
         email: c.email,
+        phone: c.phone ?? null,
         role: c.jobs?.title ?? "Unknown",
-        source: c.source ?? "Magic Link",
+        source: c.source ?? "Manual",
         sentiment: c.sentiment ?? "Confident",
-        completionRate: latestInterview?.status === "COMPLETED" ? 100 : 0,
+        completionRate: latestInterview?.status === INTERVIEW_STATUS.COMPLETED ? 100 : 0,
         evaluatedAt,
         score,
         verdict,
-        status: mapCandidateStatus(c.status),
-        skills: [],
+        status,
         interviewDuration,
         interviewId: latestInterview?.id ?? null,
+        hasRecording: Boolean(latestInterview?.recording_url),
       };
     });
 
-    let filteredCandidates = candidates;
-
-    // Filter by status (using mapped UI values)
-    if (filters.status && filters.status !== "all") {
-      filteredCandidates = filteredCandidates.filter((c: any) => c.status === filters.status);
-    }
-
-    // Filter by verdict (computed from analysis)
-    if (filters.verdict && filters.verdict !== "all") {
-      filteredCandidates = filteredCandidates.filter((c: any) => c.verdict === filters.verdict);
-    }
-
-    return NextResponse.json({ candidates: sortCandidates(filteredCandidates, filters) });
+    return NextResponse.json({ candidates });
   } catch (error) {
     console.error("[Candidates API] Error:", error);
     return NextResponse.json(
@@ -167,28 +177,20 @@ export async function GET(request: NextRequest) {
 }
 
 function mapCandidateStatus(dbStatus: string): string {
-  switch (dbStatus) {
-    case "PENDING":
-      return "Screening";
-    case "IN_PROGRESS":
-      return "Screening";
-    case "COMPLETED":
-      return "Screening";
-    case "FAILED":
-      return "Rejected";
-    default:
-      return "Screening";
-  }
-}
-
-function sortCandidates(candidates: any[], filters: CandidateFilters) {
-  if (filters.sortBy === "score") {
-    return candidates.sort((a, b) => {
-      const diff = a.score - b.score;
-      return filters.sortDir === "asc" ? diff : -diff;
-    });
-  }
-  return candidates;
+  const pipeline: string[] = [
+    CANDIDATE_STATUS.APPLIED,
+    CANDIDATE_STATUS.INVITED,
+    CANDIDATE_STATUS.IN_PROGRESS,
+    CANDIDATE_STATUS.COMPLETED,
+    CANDIDATE_STATUS.REJECTED,
+  ];
+  if (pipeline.includes(dbStatus)) return dbStatus;
+  if (dbStatus === "Screening") return CANDIDATE_STATUS.APPLIED;
+  if (dbStatus === "Shortlisted" || dbStatus === "Hired") return CANDIDATE_STATUS.COMPLETED;
+  if (dbStatus === "PENDING" || dbStatus === "IN_PROGRESS") return CANDIDATE_STATUS.APPLIED;
+  if (dbStatus === "COMPLETED") return CANDIDATE_STATUS.COMPLETED;
+  if (dbStatus === "FAILED") return CANDIDATE_STATUS.REJECTED;
+  return CANDIDATE_STATUS.APPLIED;
 }
 
 export async function PATCH(request: NextRequest) {
@@ -232,7 +234,8 @@ export async function PATCH(request: NextRequest) {
       .from("candidates")
       .update({ status: dbStatus })
       .eq("org_id", profile.org_id)
-      .in("id", body.candidateIds);
+      .in("id", body.candidateIds)
+      .is("deleted_at", null);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -249,15 +252,98 @@ export async function PATCH(request: NextRequest) {
 }
 
 function mapStatusToDb(uiStatus: string): string {
-  switch (uiStatus) {
-    case "Shortlisted":
-      return "COMPLETED";
-    case "Rejected":
-      return "FAILED";
-    case "Hired":
-      return "COMPLETED";
-    case "Screening":
-    default:
-      return "PENDING";
+  const allowed = [
+    CANDIDATE_STATUS.APPLIED,
+    CANDIDATE_STATUS.INVITED,
+    CANDIDATE_STATUS.IN_PROGRESS,
+    CANDIDATE_STATUS.COMPLETED,
+    CANDIDATE_STATUS.REJECTED,
+  ];
+  return allowed.includes(uiStatus) ? uiStatus : CANDIDATE_STATUS.APPLIED;
+}
+
+export async function DELETE(request: NextRequest) {
+  const supabase = await createClientServer();
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("org_id")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (!profile?.org_id) {
+    return NextResponse.json({ error: "No organization found" }, { status: 403 });
+  }
+
+  const body = (await request.json().catch(() => ({}))) as {
+    candidateIds?: string[];
+  };
+
+  if (!body.candidateIds || !Array.isArray(body.candidateIds) || body.candidateIds.length === 0) {
+    return NextResponse.json({ error: "candidateIds are required" }, { status: 400 });
+  }
+
+  try {
+    const { data: interviews } = await supabase
+      .from("interviews")
+      .select("recording_url")
+      .in("candidate_id", body.candidateIds)
+      .is("deleted_at", null);
+
+    const recordingPaths = (interviews ?? [])
+      .map((i) => i.recording_url)
+      .filter((url): url is string => Boolean(url));
+
+    if (recordingPaths.length > 0) {
+      const { error: storageError } = await supabase.storage
+        .from("recordings")
+        .remove(recordingPaths);
+
+      if (storageError) {
+        console.error("[Candidates DELETE] Storage cleanup error:", storageError);
+      }
+
+      await supabase
+        .from("interviews")
+        .update({ recording_url: null })
+        .in("candidate_id", body.candidateIds)
+        .is("deleted_at", null);
+    }
+
+    const now = new Date().toISOString();
+
+    // Cascading soft-delete: soft-delete all interviews for these candidates
+    await supabase
+      .from("interviews")
+      .update({ deleted_at: now })
+      .in("candidate_id", body.candidateIds)
+      .is("deleted_at", null);
+
+    const { error } = await supabase
+      .from("candidates")
+      .update({ deleted_at: now })
+      .eq("org_id", profile.org_id)
+      .in("id", body.candidateIds)
+      .is("deleted_at", null);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true, deleted: body.candidateIds.length });
+  } catch (error) {
+    console.error("[Candidates DELETE] Error:", error);
+    return NextResponse.json(
+      { error: "Failed to delete candidates" },
+      { status: 500 },
+    );
   }
 }

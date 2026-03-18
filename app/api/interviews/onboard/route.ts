@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import * as pdfParseModule from "pdf-parse";
+import {
+  generateSessionToken,
+  setSessionTokenCookie,
+  checkRateLimit,
+  getClientIP,
+} from "@/lib/security";
 
 export async function POST(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -8,8 +14,23 @@ export async function POST(request: NextRequest) {
 
   if (!supabaseUrl || !supabaseServiceKey) {
     return NextResponse.json(
-      { error: "Supabase server configuration is missing" },
+      { error: "Server configuration error" },
       { status: 500 },
+    );
+  }
+
+  // Rate limiting: 5 onboarding attempts per hour per IP
+  const clientIP = getClientIP(request);
+  const rateLimitKey = `onboard:${clientIP}`;
+  const rateLimitResult = checkRateLimit(rateLimitKey, 5, 60 * 60 * 1000); // 1 hour
+
+  if (!rateLimitResult.allowed) {
+    return NextResponse.json(
+      { error: rateLimitResult.error },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rateLimitResult.retryAfter) },
+      },
     );
   }
 
@@ -65,6 +86,7 @@ export async function POST(request: NextRequest) {
     .from("jobs")
     .select("id, org_id, status")
     .eq("magic_link_token", magicToken)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (jobError) {
@@ -78,8 +100,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const isActive =
-    job.status === "ACTIVE" || job.status === "Live";
+  // Check if job status is active (using 'Live' as the canonical value)
+  const isActive = job.status === "Live";
 
   if (!isActive) {
     return NextResponse.json(
@@ -132,6 +154,7 @@ export async function POST(request: NextRequest) {
     .from("candidates")
     .select("id, org_id, status")
     .eq("job_id", job.id)
+    .is("deleted_at", null)
     .ilike("email", email)
     .maybeSingle();
 
@@ -200,6 +223,7 @@ export async function POST(request: NextRequest) {
     .from("interviews")
     .select("id, status, created_at")
     .eq("candidate_id", candidateId)
+    .is("deleted_at", null)
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -244,7 +268,15 @@ export async function POST(request: NextRequest) {
       );
     }
     
-    // Interview is recent and in progress - let them continue
+    // Interview is recent and in progress - issue session token and let them continue
+    const sessionToken = generateSessionToken({
+      interviewId: existingInterview.id,
+      candidateId,
+      exp: Date.now() + 2 * 60 * 60 * 1000, // 2 hours
+    });
+
+    await setSessionTokenCookie(sessionToken);
+
     return NextResponse.json({
       interviewId: existingInterview.id,
       candidateId,
@@ -293,6 +325,15 @@ export async function POST(request: NextRequest) {
 
     interviewId = interview.id;
   }
+
+  // Generate and set session token for the candidate
+  const sessionToken = generateSessionToken({
+    interviewId,
+    candidateId,
+    exp: Date.now() + 2 * 60 * 60 * 1000, // 2 hours
+  });
+
+  await setSessionTokenCookie(sessionToken);
 
   return NextResponse.json({
     interviewId,

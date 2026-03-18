@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Loader2, LogIn } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Loader2, LogIn } from "lucide-react";
+import Link from "next/link";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,14 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setHasUnauthorizedError(params.get("error") === "unauthorized");
+  }, []);
+
+  // Apply stored theme preference
+  useEffect(() => {
+    const stored = localStorage.getItem("theme");
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const isDark = stored ? stored === "dark" : prefersDark;
+    document.documentElement.classList.toggle("dark", isDark);
   }, []);
 
   useEffect(() => {
@@ -60,11 +69,20 @@ export default function LoginPage() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-12 text-foreground">
-      <Card className="w-full max-w-md border-border bg-card shadow-sm">
-        <CardHeader>
-          <CardTitle>Login to AIHR</CardTitle>
-          <CardDescription>Only administrator-approved users can access the platform.</CardDescription>
-        </CardHeader>
+      <div className="w-full max-w-md space-y-4">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Home
+        </Link>
+
+        <Card className="border-border bg-card shadow-sm">
+          <CardHeader>
+            <CardTitle>Login to AIHR</CardTitle>
+            <CardDescription>Only administrator-approved users can access the platform.</CardDescription>
+          </CardHeader>
 
         <CardContent className="space-y-4">
           {hasUnauthorizedError ? (
@@ -121,6 +139,7 @@ export default function LoginPage() {
           </form>
         </CardContent>
       </Card>
+      </div>
     </main>
   );
 }
